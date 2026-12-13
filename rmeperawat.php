@@ -1011,7 +1011,7 @@ function status_cek($val, $isExcel = false) {
             <div>
                 <h3 class="diet-header-title"><i class="fa-solid fa-utensils"></i> Formulir Order Diet Pasien</h3>
                 <div class="diet-header-sub">
-                    <?= htmlspecialchars($label_unit_bed) ?> &bull; <?= htmlspecialchars($label_periode) ?>
+                    <?= htmlspecialchars($label_unit_bed) ?> &bull; Status: <strong>Pasien Masih Dirawat (<?= count($diet_rows) ?> Pasien)</strong>
                 </div>
             </div>
             <div class="no-print" style="display:flex; gap:8px;">
@@ -1041,8 +1041,8 @@ function status_cek($val, $isExcel = false) {
                 </thead>
                 <tbody>
                     <?php
-                    $no_diet = $isExcel ? 1 : ($offset + 1);
-                    foreach ($data_rows as $r):
+                    $no_diet = 1;
+                    foreach ($diet_rows as $r):
                         $tgl_lahir_fmt = (!empty($r['tgl_lahir']) && $r['tgl_lahir'] !== '0000-00-00')
                             ? date('d/m/Y', strtotime($r['tgl_lahir']))
                             : '-';
@@ -1088,9 +1088,9 @@ function status_cek($val, $isExcel = false) {
                         </td>
                     </tr>
                     <?php endforeach; ?>
-                    <?php if (count($data_rows) == 0): ?>
+                    <?php if (count($diet_rows) == 0): ?>
                     <tr>
-                        <td colspan="8" style="padding:20px; font-weight:bold; color:red; text-align:center;">Data tidak ditemukan berdasarkan filter pilihan.</td>
+                        <td colspan="8" style="padding:20px; font-weight:bold; color:red; text-align:center;">Tidak ada data pasien yang masih dirawat pada filter pilihan.</td>
                     </tr>
                     <?php endif; ?>
                 </tbody>

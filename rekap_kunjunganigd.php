@@ -29,14 +29,14 @@ $list_dokter = $conn->query("SELECT kd_dokter, nm_dokter FROM dokter WHERE statu
 $list_penjab = $conn->query("SELECT kd_pj, png_jawab FROM penjab ORDER BY png_jawab ASC");
 
 /* ================= FILTER DATA ================= */
-$tgl_awal    = $_GET['tgl_awal'] ?? date('Y-m-d'); 
-$tgl_akhir   = $_GET['tgl_akhir'] ?? date('Y-m-d');
-$dokter      = $_GET['dokter'] ?? "";
-$cara_bayar  = $_GET['cara_bayar'] ?? "";
+$tgl_awal      = $_GET['tgl_awal'] ?? date('Y-m-d'); 
+$tgl_akhir     = $_GET['tgl_akhir'] ?? date('Y-m-d');
+$dokter        = $_GET['dokter'] ?? "";
+$cara_bayar    = $_GET['cara_bayar'] ?? "";
 $status_pasien = $_GET['status_pasien'] ?? ""; 
-$per_halaman = 15;
-$halaman = max(1, (int)($_GET['halaman'] ?? 1));
-$offset = ($halaman - 1) * $per_halaman;
+$limit         = 15;
+$page          = isset($_GET['page']) ? max(1, (int)$_GET['page']) : 1;
+$offset        = ($page - 1) * $limit;
 
 /* ================= QUERY UTAMA (OPTIMIZED) ================= */
 $where = " AND (po.nm_poli LIKE '%IGD%' OR po.kd_poli IN ('IGDK','IGD'))"; 
@@ -77,11 +77,6 @@ WHERE r.tgl_registrasi BETWEEN ? AND ?
 GROUP BY r.no_rawat
 ORDER BY r.tgl_registrasi DESC, r.jam_reg DESC"; 
 
-// Ambil satu baris ekstra agar tombol Next hanya muncul jika masih ada data.
-if (!$isExport) {
-    $sql .= " LIMIT " . ($per_halaman + 1) . " OFFSET " . $offset;
-}
-
 $stmt = $conn->prepare($sql);
 
 if (!$stmt) {
@@ -92,35 +87,47 @@ $stmt->bind_param($types, ...$params);
 $stmt->execute();
 $res = $stmt->get_result();
 
-/* Rekap kelengkapan berkas per dokter untuk seluruh hasil filter */
-$sql_rekap_dokter = "
-SELECT d.kd_dokter, d.nm_dokter,
-       COUNT(DISTINCT r.no_rawat) AS total_kunjungan,
-       COUNT(DISTINCT CASE WHEN dti.no_rawat IS NOT NULL THEN r.no_rawat END) AS triase_ada,
-       COUNT(DISTINCT CASE WHEN pmi.no_rawat IS NOT NULL THEN r.no_rawat END) AS medis_ada,
-       COUNT(DISTINCT CASE WHEN rp.no_rawat IS NOT NULL THEN r.no_rawat END) AS resume_ada,
-       COUNT(DISTINCT CASE WHEN pran.no_rawat IS NOT NULL THEN r.no_rawat END) AS spr_ada
-FROM reg_periksa r
-JOIN dokter d ON r.kd_dokter=d.kd_dokter
-JOIN poliklinik po ON r.kd_poli=po.kd_poli
-JOIN penjab pj ON r.kd_pj=pj.kd_pj
-LEFT JOIN data_triase_igd dti ON r.no_rawat=dti.no_rawat
-LEFT JOIN penilaian_medis_igd pmi ON r.no_rawat=pmi.no_rawat
-LEFT JOIN resume_pasien rp ON r.no_rawat=rp.no_rawat
-LEFT JOIN permintaan_ranap pran ON r.no_rawat=pran.no_rawat
-WHERE r.tgl_registrasi BETWEEN ? AND ? $where
-GROUP BY d.kd_dokter, d.nm_dokter
-ORDER BY d.nm_dokter";
-$stmt_rekap_dokter = $conn->prepare($sql_rekap_dokter);
-$stmt_rekap_dokter->bind_param($types, ...$params);
-$stmt_rekap_dokter->execute();
-$rekap_dokter = $stmt_rekap_dokter->get_result();
-
 $komponen = [
     "SEP" => "no_sep", "Medis IGD" => "ada_igd", "Triase" => "ada_triase",
     "Resume" => "ada_resume", "SPR/Ranap" => "ada_spr", "Lab" => "ada_lab",
     "Rad" => "ada_rad", "Berkas Digital" => "ada_berkas"
 ];
+
+$all_rows    = [];
+$grand_siap  = 0;
+$grand_belum = 0;
+$hit         = array_fill_keys(array_values($komponen), 0);
+
+while ($row = $res->fetch_assoc()) {
+    $is_bpjs = (stripos($row['png_jawab'], 'BPJS') !== false);
+    $sep_ada = !empty($row['no_sep']) ? 1 : 0;
+    
+    $pembagi = $is_bpjs ? 4 : 3;
+    $poin = ($is_bpjs ? $sep_ada : 0) + $row['ada_igd'] + $row['ada_triase'] + ($row['status_lanjut'] == "Ranap" ? $row['ada_spr'] : $row['ada_resume']);
+    
+    $persen = round(($poin / $pembagi) * 100);
+    $siap = ($persen >= 100);
+    if ($siap) $grand_siap++; else $grand_belum++;
+
+    if ($is_bpjs && $sep_ada) $hit['no_sep']++;
+    foreach (['ada_igd','ada_triase','ada_resume','ada_lab','ada_rad','ada_berkas','ada_spr'] as $k) {
+        if ($row[$k]) $hit[$k]++;
+    }
+
+    $row['_is_bpjs'] = $is_bpjs;
+    $row['_sep_ada'] = $sep_ada;
+    $row['_persen']  = $persen;
+    $row['_siap']    = $siap;
+    $all_rows[]      = $row;
+}
+
+$total = count($all_rows);
+$total_pages = max(1, (int)ceil($total / $limit));
+if ($page > $total_pages) {
+    $page = $total_pages;
+    $offset = ($page - 1) * $limit;
+}
+$display_rows = $isExport ? $all_rows : array_slice($all_rows, $offset, $limit);
 ?>
 
 <!DOCTYPE html>
@@ -133,72 +140,46 @@ $komponen = [
     <title>Monitoring IGD - RS KARTIKA HUSADA JATIASIH</title>
     <style>
         :root {
-            --hijau-rs: #00a94f;
-            --hijau-gelap: #08783e;
-            --hijau-muda: #e8f7ed;
-            --oren-rs: #f79432;
-            --oren-muda: #fff3e5;
-            --merah-rs: #c62828;
-            --merah-muda: #ffeded;
-            --teks: #26352c;
-            --garis: #dce8df;
+            --hijau-rs: #0a7c3b;
+            --hijau-muda: #e8f5e9;
+            --merah-rs: #d32f2f;
+            --merah-muda: #ffebee;
+            --oranye-rs: #e67e22;
         }
-        * { box-sizing: border-box; }
-        body { font-family: 'Segoe UI', Arial, sans-serif; font-size: 12px; line-height: 1.45; color: var(--teks); background: #f3f7f4; padding: 20px; margin: 0; }
-        .page-header { display: flex; align-items: center; justify-content: center; gap: 16px; padding: 16px 20px; margin: 0 auto 16px; max-width: 1500px; background: #fff; border: 1px solid var(--garis); border-top: 4px solid var(--oren-rs); border-radius: 12px; box-shadow: 0 4px 14px rgba(17, 74, 40, .07); }
-        .page-header img { width: 72px; height: 72px; object-fit: contain; }
-        .page-header h2 { color: var(--hijau-gelap); margin: 0; text-transform: uppercase; text-align: left; letter-spacing: .3px; }
-        .page-header .subtitle { color: #66766b; margin-top: 4px; font-size: 14px; }
-        .filter-box { max-width: 1500px; margin: 0 auto 16px; background: white; padding: 16px; border-radius: 10px; border: 1px solid var(--garis); border-left: 4px solid var(--oren-rs); display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; align-items: center; box-shadow: 0 3px 12px rgba(0,0,0,.04); }
-        input, select { min-height: 34px; padding: 6px 9px; border: 1px solid #cbd8ce; border-radius: 6px; color: var(--teks); background: #fff; }
-        input:focus, select:focus { outline: 2px solid rgba(247,148,50,.3); border-color: var(--oren-rs); }
-        .btn-filter, .btn-excel, .btn-reset { color: white; border: 0; padding: 8px 15px; border-radius: 6px; cursor: pointer; font-weight: 700; text-decoration: none; display: inline-block; transition: filter .15s ease, transform .15s ease; }
-        .btn-filter { background: var(--hijau-gelap); }
-        .btn-excel { background: #24824a; }
-        .btn-reset { background: #68766d; }
-        .btn-filter:hover, .btn-excel:hover, .btn-reset:hover { filter: brightness(1.08); transform: translateY(-1px); }
-        .scroll { overflow: auto; background: white; border: 1px solid var(--garis); max-height: 650px; border-radius: 9px; box-shadow: 0 3px 12px rgba(0,0,0,.04); }
-        table { border-collapse: separate; border-spacing: 0; width: 100%; white-space: nowrap; }
-        th { background: var(--hijau-gelap); color: white; padding: 10px 9px; border: 0; border-right: 1px solid rgba(255,255,255,.16); }
-        thead th { border-bottom: 3px solid var(--oren-rs); }
+        body { font-family: 'Segoe UI', Arial, sans-serif; font-size: 11px; background: #f4f6f8; padding: 15px; margin: 0; }
+        h2 { text-align: center; color: var(--hijau-rs); margin: 2px; text-transform: uppercase; }
+        .filter-box { background: white; padding: 15px; border-radius: 8px; border: 1px solid #ddd; margin-bottom: 15px; display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; align-items: center; box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
+        .btn-filter { background: var(--hijau-rs); color: white; border: none; padding: 6px 15px; border-radius: 4px; cursor: pointer; font-weight: bold; }
+        .btn-excel { background: #1d6f42; color: white; border: none; padding: 6px 15px; border-radius: 4px; cursor: pointer; font-weight: bold; text-decoration: none; display: inline-block; }
+        .btn-reset { background: #666; color: white; border: none; padding: 6px 15px; border-radius: 4px; cursor: pointer; text-decoration: none; }
+        .scroll { overflow: auto; background: white; border: 1px solid #ccc; max-height: 650px; border-radius: 8px; }
+        table { border-collapse: collapse; width: 100%; white-space: nowrap; }
+        th { background: var(--hijau-rs); color: white; padding: 10px; border: 1px solid #08632f; }
         <?php if (!$isExport): ?>
         th { position: sticky; top: 0; z-index: 10; }
         <?php endif; ?>
-        td { border: 0; border-bottom: 1px solid #e8eee9; padding: 8px 7px; text-align: center; }
-        tbody tr:nth-child(even) { background: #f8fbf9; }
-        tbody tr:hover { background: var(--oren-muda); }
-        /* Teks diagnosa diset rata kiri di CSS juga untuk opsi tambahan */
+        td { border: 1px solid #eee; padding: 8px 6px; text-align: center; }
         td.txt-left { text-align: left !important; }
-        .lengkap { background-color: var(--hijau-muda) !important; color: #17683a !important; font-weight: bold; }
-        .kurang { background-color: var(--merah-muda) !important; color: #a61d27 !important; font-weight: bold; }
+        .lengkap { background-color: var(--hijau-muda) !important; color: #1b5e20 !important; font-weight: bold; }
+        .kurang { background-color: var(--merah-muda) !important; color: #b71c1c !important; font-weight: bold; }
         .na-kolom { background-color: #f5f5f5; color: #aaa; }
         .stts-ranap { background: #673ab7; color: white; padding: 2px 5px; border-radius: 3px; font-weight: bold; }
         .stts-ralan { background: #0288d1; color: white; padding: 2px 5px; border-radius: 3px; font-weight: bold; }
-        .footer-row { background: var(--oren-muda); font-weight: bold; color: #5c431f; }
-        .section-title { max-width: 1500px; margin: 20px auto 9px; padding-left: 10px; color: var(--hijau-gelap); border-left: 4px solid var(--oren-rs); }
-        .pagination { text-align: center; margin: 12px 0; }
-        .site-footer { text-align: center; font-size: 10px; color: #718076; margin: 20px 0 4px; }
-        @media (max-width: 640px) {
-            body { padding: 10px; }
-            .page-header { justify-content: flex-start; padding: 12px; gap: 10px; }
-            .page-header img { width: 56px; height: 56px; }
-            .page-header h2 { font-size: 16px; }
-            .page-header .subtitle { font-size: 12px; }
-            .filter-box { justify-content: stretch; }
-            .filter-box input, .filter-box select { flex: 1 1 145px; }
-        }
+        .footer-row { background: #eee; font-weight: bold; color: #333; }
+        .pagination-bar { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; padding: 10px 15px; background: #fff; border: 1px solid #ddd; border-left: 4px solid var(--oranye-rs); border-radius: 6px; flex-wrap: wrap; gap: 10px; }
+        .pagination-info { font-size: 12px; color: var(--hijau-rs); font-weight: bold; }
+        .pagination-links { display: flex; gap: 6px; align-items: center; }
+        .page-btn { padding: 6px 12px; border: 1px solid var(--hijau-rs); border-radius: 5px; text-decoration: none; color: var(--hijau-rs); font-weight: bold; font-size: 11px; background: #fff; transition: 0.2s; }
+        .page-btn:hover { background: #fff3e0; border-color: var(--oranye-rs); color: #d35400; }
+        .page-btn.active { background: var(--oranye-rs); border-color: var(--oranye-rs); color: #fff; }
+        .page-btn.disabled { border-color: #cbd5e1; color: #94a3b8; pointer-events: none; background: #f8fafc; }
     </style>
 </head>
 <body>
 
 <?php if (!$isExport): ?>
-<header class="page-header">
-    <img src="file_20250905231623.logorskhj.jpg" alt="Logo RS Kartika Husada Jatiasih">
-    <div>
-        <h2>RS Kartika Husada Jatiasih</h2>
-        <div class="subtitle">Monitoring Kunjungan IGD</div>
-    </div>
-</header>
+<h2>RS KARTIKA HUSADA JATIASIH</h2>
+<h2 style="font-size:14px; margin-bottom:15px;">Monitoring Kunjungan IGD</h2>
 
 <form method="get" class="filter-box">
     Periode: <input type="date" name="tgl_awal" value="<?=$tgl_awal?>"> s/d 
@@ -244,27 +225,12 @@ $komponen = [
         </thead>
         <tbody>
         <?php
-        $no = 1; $grand_siap = 0; $grand_belum = 0;
-        $hit = array_fill_keys(array_values($komponen), 0);
-
-        $has_next = false;
-        while($row = $res->fetch_assoc()){
-            if (!$isExport && $no > $per_halaman) {
-                $has_next = true;
-                break;
-            }
-            $is_bpjs = (stripos($row['png_jawab'], 'BPJS') !== false);
-            $sep_ada = !empty($row['no_sep']) ? 1 : 0;
-            
-            $pembagi = $is_bpjs ? 4 : 3;
-            $poin = ($is_bpjs ? $sep_ada : 0) + $row['ada_igd'] + $row['ada_triase'] + ($row['status_lanjut'] == "Ranap" ? $row['ada_spr'] : $row['ada_resume']);
-            
-            $persen = round(($poin / $pembagi) * 100);
-            $siap = ($persen >= 100);
-            if($siap) $grand_siap++; else $grand_belum++;
-
-            if($is_bpjs && $sep_ada) $hit['no_sep']++;
-            foreach(['ada_igd','ada_triase','ada_resume','ada_lab','ada_rad','ada_berkas','ada_spr'] as $k) if($row[$k]) $hit[$k]++;
+        $no = $isExport ? 1 : ($offset + 1);
+        foreach ($display_rows as $row) {
+            $is_bpjs = $row['_is_bpjs'];
+            $sep_ada = $row['_sep_ada'];
+            $persen  = $row['_persen'];
+            $siap    = $row['_siap'];
 
             $stts_class = ($row['status_lanjut'] == "Ranap") ? "stts-ranap" : "stts-ralan";
             $text_diagnosa = !empty(trim($row['diagnosa'] ?? '')) ? htmlspecialchars($row['diagnosa']) : '-';
@@ -295,7 +261,6 @@ $komponen = [
             </tr>";
             $no++;
         }
-        $total = $no - 1;
         ?>
         </tbody>
         <tfoot>
@@ -313,56 +278,37 @@ $komponen = [
     </table>
 </div>
 
-<?php if (!$isExport): ?>
-<div class="pagination">
-    <?php
-    $query_filter = http_build_query([
-        'tgl_awal' => $tgl_awal,
-        'tgl_akhir' => $tgl_akhir,
-        'dokter' => $dokter,
-        'cara_bayar' => $cara_bayar,
+<?php if (!$isExport && $total > 0):
+    $base_query = [
+        'tgl_awal'      => $tgl_awal,
+        'tgl_akhir'     => $tgl_akhir,
+        'dokter'        => $dokter,
+        'cara_bayar'    => $cara_bayar,
         'status_pasien' => $status_pasien
-    ]);
-    if ($halaman > 1):
-    ?>
-        <a class="btn-reset" href="?<?=$query_filter?>&halaman=<?=$halaman - 1?>">Previous</a>
-    <?php endif; ?>
-    <span style="margin:0 10px;">Halaman <?=$halaman?></span>
-    <?php if ($has_next): ?>
-        <a class="btn-filter" style="display:inline-block; text-decoration:none;" href="?<?=$query_filter?>&halaman=<?=$halaman + 1?>">Next</a>
-    <?php endif; ?>
+    ];
+    $start_item = $offset + 1;
+    $end_item   = min($offset + $limit, $total);
+?>
+<div class="pagination-bar">
+    <div class="pagination-info">
+        Menampilkan <?= $start_item ?> - <?= $end_item ?> dari <?= number_format($total, 0, ',', '.') ?> pasien IGD (Halaman <?= $page ?> dari <?= $total_pages ?>)
+    </div>
+    <div class="pagination-links">
+        <a class="page-btn <?= ($page <= 1) ? 'disabled' : '' ?>" href="?<?= http_build_query(array_merge($base_query, ['page' => $page - 1])) ?>">&laquo; Prev</a>
+        <?php
+        $start_p = max(1, $page - 2);
+        $end_p   = min($total_pages, $page + 2);
+        for ($p = $start_p; $p <= $end_p; $p++):
+        ?>
+            <a class="page-btn <?= ($p == $page) ? 'active' : '' ?>" href="?<?= http_build_query(array_merge($base_query, ['page' => $p])) ?>"><?= $p ?></a>
+        <?php endfor; ?>
+        <a class="page-btn <?= ($page >= $total_pages) ? 'disabled' : '' ?>" href="?<?= http_build_query(array_merge($base_query, ['page' => $page + 1])) ?>">Next &raquo;</a>
+    </div>
 </div>
-<h3 class="section-title">Rekap Berkas per Dokter</h3>
-<div class="scroll">
-    <table>
-        <thead>
-            <tr>
-                <th>Nama Dokter</th><th>Total Kunjungan</th>
-                <th>Triase Ada</th><th>Triase Belum</th>
-                <th>Medis IGD Ada</th><th>Medis IGD Belum</th>
-                <th>Resume Ada</th><th>Resume Belum</th>
-                <th>SPR Ada</th><th>SPR Belum</th>
-            </tr>
-        </thead>
-        <tbody>
-        <?php while ($rekap = $rekap_dokter->fetch_assoc()): ?>
-            <tr>
-                <td style="text-align:left;"><?=htmlspecialchars($rekap['nm_dokter'])?></td>
-                <td><?=$rekap['total_kunjungan']?></td>
-                <td class="lengkap"><?=$rekap['triase_ada']?></td>
-                <td class="kurang"><?=$rekap['total_kunjungan'] - $rekap['triase_ada']?></td>
-                <td class="lengkap"><?=$rekap['medis_ada']?></td>
-                <td class="kurang"><?=$rekap['total_kunjungan'] - $rekap['medis_ada']?></td>
-                <td class="lengkap"><?=$rekap['resume_ada']?></td>
-                <td class="kurang"><?=$rekap['total_kunjungan'] - $rekap['resume_ada']?></td>
-                <td class="lengkap"><?=$rekap['spr_ada']?></td>
-                <td class="kurang"><?=$rekap['total_kunjungan'] - $rekap['spr_ada']?></td>
-            </tr>
-        <?php endwhile; ?>
-        </tbody>
-    </table>
-</div>
-<div class="site-footer">
+<?php endif; ?>
+
+<?php if (!$isExport): ?>
+<div style="text-align:center; font-size:10px; color:#888; margin-top:20px;">
     © 2026 <b>VIDI MEDIKA KONSULTAN IT</b> - Smart IT For Health 
 </div>
 <?php endif; ?>

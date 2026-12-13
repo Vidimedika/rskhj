@@ -116,6 +116,9 @@ try {
     // Inisialisasi Grouping Rekapitulasi
     $rekap_lanjut   = [];
     $rekap_bayar    = [];
+    $rekap_poli     = [];
+    $rekap_dokter   = [];
+    $rekap_bayar_dokter = [];
     $rekap_bpjs     = [];
     $total_bpjs     = 0;
     $total_non_bpjs = 0;
@@ -124,6 +127,14 @@ try {
     $kode_bpjs_kes  = ['025', '143', '208', '380', '494', '495', '496'];
 
     foreach($data as $r) {
+        // Rekap kunjungan berdasarkan poliklinik dan dokter
+        $nama_poli = !empty($r['nm_poli']) ? $r['nm_poli'] : '-';
+        $rekap_poli[$nama_poli] = ($rekap_poli[$nama_poli] ?? 0) + 1;
+        $nama_dokter = !empty($r['nm_dokter']) ? $r['nm_dokter'] : '-';
+        $rekap_dokter[$nama_dokter] = ($rekap_dokter[$nama_dokter] ?? 0) + 1;
+        $jenis_bayar_dokter = !empty($r['png_jawab']) ? $r['png_jawab'] : '-';
+        $rekap_bayar_dokter[$nama_dokter][$jenis_bayar_dokter] = ($rekap_bayar_dokter[$nama_dokter][$jenis_bayar_dokter] ?? 0) + 1;
+
         // Rekap Status Lanjut
         $stts_lanjut_row = !empty($r['status_lanjut']) ? $r['status_lanjut'] : '-';
         $rekap_lanjut[$stts_lanjut_row] = ($rekap_lanjut[$stts_lanjut_row] ?? 0) + 1;
@@ -289,6 +300,63 @@ try {
             </div>
 
             <h6 class="mt-4 fw-bold text-kh-hijau border-kh-hijau pb-2">REKAPITULASI KUNJUNGAN</h6>
+            <div class="row g-3 mb-3">
+                <div class="col-md-6">
+                    <div class="rekap-box shadow-sm bg-white">
+                        <span class="fw-bold text-kh-hijau small d-block mb-1">Berdasarkan Poliklinik</span>
+                        <div class="table-responsive">
+                            <table class="table table-sm table-striped table-bordered mb-0">
+                                <thead><tr><th>Poliklinik</th><th class="text-end">Jumlah Kunjungan</th></tr></thead>
+                                <tbody>
+                                    <?php foreach($rekap_poli as $key => $val): ?>
+                                        <tr><td><?= htmlspecialchars($key) ?></td><td class="text-end fw-bold"><?= $val ?></td></tr>
+                                    <?php endforeach; ?>
+                                    <tr class="fw-bold"><td>Total Keseluruhan</td><td class="text-end"><?= count($data) ?></td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="row g-3 mb-3">
+                <div class="col-12">
+                    <div class="rekap-box shadow-sm bg-white">
+                        <span class="fw-bold text-kh-oranye small d-block mb-2">Rincian Jenis Bayar Setiap Dokter</span>
+                        <div class="accordion" id="accordionBayarDokter">
+                            <?php $dokter_index = 0; foreach($rekap_dokter as $nama_dokter => $jumlah_dokter): $dokter_index++; ?>
+                                <div class="accordion-item">
+                                    <h2 class="accordion-header" id="headingDokter<?= $dokter_index ?>">
+                                        <button class="accordion-button collapsed py-2 small" type="button" data-bs-toggle="collapse" data-bs-target="#collapseDokter<?= $dokter_index ?>" aria-expanded="false" aria-controls="collapseDokter<?= $dokter_index ?>">
+                                            <span class="flex-grow-1"><?= htmlspecialchars($nama_dokter) ?></span>
+                                            <span class="badge bg-success me-3"><?= (int)$jumlah_dokter ?> kunjungan</span>
+                                        </button>
+                                    </h2>
+                                    <div id="collapseDokter<?= $dokter_index ?>" class="accordion-collapse collapse" aria-labelledby="headingDokter<?= $dokter_index ?>" data-bs-parent="#accordionBayarDokter">
+                                        <div class="accordion-body p-2">
+                                            <table class="table table-sm table-striped table-bordered mb-0">
+                                                <thead><tr><th>Jenis Bayar</th><th class="text-end">Jumlah Kunjungan</th></tr></thead>
+                                                <tbody>
+                                                    <?php foreach(($rekap_bayar_dokter[$nama_dokter] ?? []) as $jenis_bayar => $jumlah_bayar): ?>
+                                                        <tr><td><?= htmlspecialchars($jenis_bayar) ?></td><td class="text-end fw-bold"><?= (int)$jumlah_bayar ?></td></tr>
+                                                    <?php endforeach; ?>
+                                                    <tr class="fw-bold"><td>Total Kunjungan <?= htmlspecialchars($nama_dokter) ?></td><td class="text-end"><?= (int)$jumlah_dokter ?></td></tr>
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+                                </div>
+                            <?php endforeach; ?>
+                            <?php if (empty($rekap_dokter)): ?>
+                                <div class="text-center text-muted small py-2">Tidak ada kunjungan pada filter ini.</div>
+                            <?php endif; ?>
+                        </div>
+                        <div class="d-flex justify-content-between align-items-center border-top mt-2 pt-2 fw-bold text-kh-hijau">
+                            <span>Total Kunjungan Keseluruhan</span>
+                            <span class="badge bg-success"><?= count($data) ?> kunjungan</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
             <div class="row g-3">
                 <div class="col-md-4">
                     <div class="rekap-box shadow-sm bg-white">
@@ -361,6 +429,7 @@ try {
     </div>
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
 <script src="https://code.jquery.com/jquery-3.7.0.min.js"></script>
 <script src="https://cdn.datatables.net/1.13.6/js/jquery.dataTables.min.js"></script>
 <script src="https://cdn.datatables.net/1.13.6/js/dataTables.bootstrap5.min.js"></script>
@@ -435,6 +504,8 @@ $(document).ready(function() {
 
                     var rekapLanjut  = <?= json_encode($rekap_lanjut) ?>;
                     var rekapBayar   = <?= json_encode($rekap_bayar) ?>;
+                    var rekapPoli    = <?= json_encode($rekap_poli) ?>;
+                    var rekapBayarDokter = <?= json_encode($rekap_bayar_dokter) ?>;
                     var rekapBpjs    = <?= json_encode($rekap_bpjs) ?>;
                     var totalBpjs    = <?= (int)$total_bpjs ?>;
                     var totalNonBpjs = <?= (int)$total_non_bpjs ?>;
@@ -445,10 +516,35 @@ $(document).ready(function() {
                     setCell(startRow, 'A', '[ Status Lanjut ]', true);
                     setCell(startRow, 'D', '[ Jenis Bayar ]', true);
                     setCell(startRow, 'G', '[ Rekap Kunjungan Pasien BPJS ]', true);
+
+                    setCell(startRow, 'J', '[ Berdasarkan Poliklinik ]', true);
+                    setCell(startRow, 'P', '[ Jenis Bayar Semua Dokter ]', true);
                     
                     var pointerLanjut = startRow + 1;
                     var pointerBayar  = startRow + 1;
                     var pointerBpjs   = startRow + 1;
+                    var pointerPoli   = startRow + 1;
+                    var pointerBayarDokter = startRow + 1;
+                    Object.keys(rekapBayarDokter).forEach(function(namaDokter) {
+                        setCell(pointerBayarDokter, 'P', namaDokter, true);
+                        pointerBayarDokter++;
+                        Object.keys(rekapBayarDokter[namaDokter]).forEach(function(jenisBayar) {
+                            setCell(pointerBayarDokter, 'P', jenisBayar);
+                            setCell(pointerBayarDokter, 'Q', ': ' + rekapBayarDokter[namaDokter][jenisBayar]);
+                            pointerBayarDokter++;
+                        });
+                        setCell(pointerBayarDokter, 'P', 'Total Kunjungan ' + namaDokter, true);
+                        setCell(pointerBayarDokter, 'Q', ': ' + Object.values(rekapBayarDokter[namaDokter]).reduce(function(total, jumlah) { return total + jumlah; }, 0), true);
+                        pointerBayarDokter++;
+                    });
+
+                    Object.keys(rekapPoli).forEach(function(key) {
+                        setCell(pointerPoli, 'J', key);
+                        setCell(pointerPoli, 'K', ': ' + rekapPoli[key]);
+                        pointerPoli++;
+                    });
+                    setCell(pointerPoli, 'J', 'Total Keseluruhan', true);
+                    setCell(pointerPoli, 'K', ': ' + totalAll, true);
 
                     Object.keys(rekapLanjut).forEach(function(key) {
                         setCell(pointerLanjut, 'A', key);

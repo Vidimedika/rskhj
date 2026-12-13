@@ -20,10 +20,38 @@ $kd_poli    = $_GET['kd_poli'] ?? 'semua';
 $kd_dokter  = $_GET['kd_dokter'] ?? 'semua';
 $kd_pj      = $_GET['kd_pj'] ?? 'semua';
 
-// Ambil list Poli, Dokter, dan Penjab untuk filter
-$list_poli   = $pdo->query("SELECT kd_poli, nm_poli FROM poliklinik ORDER BY nm_poli")->fetchAll();
-$list_dokter = $pdo->query("SELECT kd_dokter, nm_dokter FROM dokter WHERE status='1' ORDER BY nm_dokter")->fetchAll();
-$list_pj     = $pdo->query("SELECT kd_pj, png_jawab FROM penjab ORDER BY png_jawab")->fetchAll();
+// Tampilkan hanya Poli, Dokter, dan Cara Bayar yang memiliki kunjungan pada periode.
+$sql_filter_status = '';
+if ($status === 'non_batal') {
+    $sql_filter_status = " AND rp.stts <> 'Batal'";
+} elseif ($status === 'batal') {
+    $sql_filter_status = " AND rp.stts = 'Batal'";
+}
+$filter_params = ['tgl1' => $tgl1, 'tgl2' => $tgl2];
+
+$stmt_poli = $pdo->prepare("SELECT DISTINCT p.kd_poli, p.nm_poli
+    FROM poliklinik p
+    INNER JOIN reg_periksa rp ON rp.kd_poli = p.kd_poli
+    WHERE rp.tgl_registrasi BETWEEN :tgl1 AND :tgl2{$sql_filter_status}
+    ORDER BY p.nm_poli");
+$stmt_poli->execute($filter_params);
+$list_poli = $stmt_poli->fetchAll(PDO::FETCH_ASSOC);
+
+$stmt_dokter = $pdo->prepare("SELECT DISTINCT d.kd_dokter, d.nm_dokter
+    FROM dokter d
+    INNER JOIN reg_periksa rp ON rp.kd_dokter = d.kd_dokter
+    WHERE rp.tgl_registrasi BETWEEN :tgl1 AND :tgl2{$sql_filter_status}
+    ORDER BY d.nm_dokter");
+$stmt_dokter->execute($filter_params);
+$list_dokter = $stmt_dokter->fetchAll(PDO::FETCH_ASSOC);
+
+$stmt_pj = $pdo->prepare("SELECT DISTINCT pj.kd_pj, pj.png_jawab
+    FROM penjab pj
+    INNER JOIN reg_periksa rp ON rp.kd_pj = pj.kd_pj
+    WHERE rp.tgl_registrasi BETWEEN :tgl1 AND :tgl2{$sql_filter_status}
+    ORDER BY pj.png_jawab");
+$stmt_pj->execute($filter_params);
+$list_pj = $stmt_pj->fetchAll(PDO::FETCH_ASSOC);
 
 // 3. QUERY SQL (OPTIMIZED)
 try {
@@ -109,6 +137,8 @@ try {
     $rekap_lanjut = [];
     $rekap_kasus  = [];
     $rekap_jk     = ['L' => 0, 'P' => 0];
+    $total_ralan  = 0;
+    $total_ranap  = 0;
 
     foreach($data as $r) {
         // Demografi JK
@@ -117,6 +147,8 @@ try {
         } else { 
             $rekap_jk['P']++; 
         }
+        if (strcasecmp((string)($r['status_lanjut'] ?? ''), 'Ralan') === 0) $total_ralan++;
+        if (strcasecmp((string)($r['status_lanjut'] ?? ''), 'Ranap') === 0) $total_ranap++;
 
         // Rekap Status Daftar
         $stts_daftar = !empty($r['stts_daftar']) ? $r['stts_daftar'] : '-';
@@ -165,6 +197,19 @@ try {
         .border-kh-hijau { border-bottom: 2px solid #0f7541 !important; }
         .page-item.active .page-link { background-color: #0f7541 !important; border-color: #0f7541 !important; }
         .page-link { color: #0f7541; }
+        .sensus-dashboard { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin: 0 0 20px; }
+        .sensus-kpi { position: relative; overflow: hidden; background: #fff; border: 1px solid #dee2e6; border-radius: 10px; padding: 14px 16px 13px 18px; box-shadow: 0 2px 5px rgba(15, 117, 65, .06); }
+        .sensus-kpi::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 4px; background: #0f7541; }
+        .sensus-kpi.orange::before { background: #e67e22; }
+        .sensus-kpi.red::before { background: #dc3545; }
+        .sensus-kpi-label { color: #64748b; font-size: .68rem; font-weight: 700; text-transform: uppercase; letter-spacing: .35px; }
+        .sensus-kpi-value { color: #0f7541; font-size: 1.6rem; font-weight: 800; line-height: 1.2; margin: 7px 0 2px; }
+        .sensus-kpi.orange .sensus-kpi-value { color: #e67e22; }
+        .sensus-kpi.red .sensus-kpi-value { color: #dc3545; }
+        .sensus-kpi-note { color: #64748b; font-size: .68rem; }
+        @media (max-width: 991.98px) { .sensus-dashboard { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+        @media (max-width: 575.98px) { .sensus-dashboard { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+        @media (max-width: 380px) { .sensus-dashboard { grid-template-columns: 1fr; } }
     </style>
 </head>
 <body>
@@ -201,6 +246,15 @@ try {
                     </select>
                 </div>
                 <div class="col-md-2">
+                    <label class="form-label fw-bold small">Dokter</label>
+                    <select name="kd_dokter" class="form-select form-select-sm">
+                        <option value="semua">Semua Dokter</option>
+                        <?php foreach ($list_dokter as $d): ?>
+                            <option value="<?= htmlspecialchars($d['kd_dokter']) ?>" <?= $kd_dokter === $d['kd_dokter'] ? 'selected' : '' ?>><?= htmlspecialchars($d['nm_dokter']) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="col-md-2">
                     <label class="form-label fw-bold small">Cara Bayar</label>
                     <select name="kd_pj" class="form-select form-select-sm">
                         <option value="semua">Semua Bayar</option>
@@ -220,6 +274,14 @@ try {
                     <button type="submit" class="btn btn-kh-hijau btn-sm w-100 fw-bold">Tampilkan</button>
                 </div>
             </form>
+
+            <section class="sensus-dashboard" aria-label="Ringkasan sensus pasien">
+                <article class="sensus-kpi orange"><div class="sensus-kpi-label">Total Kunjungan</div><div class="sensus-kpi-value"><?= number_format(count($data), 0, ',', '.') ?></div><div class="sensus-kpi-note">Sesuai filter periode dan pilihan</div></article>
+                <article class="sensus-kpi"><div class="sensus-kpi-label">Pasien Laki-laki</div><div class="sensus-kpi-value"><?= number_format($rekap_jk['L'], 0, ',', '.') ?></div><div class="sensus-kpi-note">Jumlah kunjungan</div></article>
+                <article class="sensus-kpi orange"><div class="sensus-kpi-label">Pasien Perempuan</div><div class="sensus-kpi-value"><?= number_format($rekap_jk['P'], 0, ',', '.') ?></div><div class="sensus-kpi-note">Jumlah kunjungan</div></article>
+                <article class="sensus-kpi"><div class="sensus-kpi-label">Rawat Jalan</div><div class="sensus-kpi-value"><?= number_format($total_ralan, 0, ',', '.') ?></div><div class="sensus-kpi-note">Status lanjut Ralan</div></article>
+                <article class="sensus-kpi orange"><div class="sensus-kpi-label">Lanjut Rawat Inap</div><div class="sensus-kpi-value"><?= number_format($total_ranap, 0, ',', '.') ?></div><div class="sensus-kpi-note">Status lanjut Ranap</div></article>
+            </section>
 
             <div class="table-responsive">
                 <table id="sensusTable" class="table table-hover table-bordered table-sm w-100">

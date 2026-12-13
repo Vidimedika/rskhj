@@ -131,14 +131,7 @@ if (isset($_GET['preset'])) {
 // Daftar Penjab / Jaminan
 $list_penjab = $conn->query("SELECT kd_pj, png_jawab FROM penjab WHERE status = '1' ORDER BY png_jawab ASC")->fetchAll();
 
-// Daftar Poliklinik (untuk Rajal)
-$list_poli = $conn->query("
-    SELECT kd_poli, nm_poli 
-    FROM poliklinik 
-    WHERE status = '1' 
-      AND nm_poli NOT LIKE '%Alkes BPJS%'
-    ORDER BY nm_poli ASC
-")->fetchAll();
+$list_poli = [];
 
 // Daftar Bangsal (untuk Ranap)
 $list_bangsal = $conn->query("
@@ -148,13 +141,44 @@ $list_bangsal = $conn->query("
     ORDER BY nm_bangsal ASC
 ")->fetchAll();
 
-// Daftar Dokter
-$list_dokter = $conn->query("
-    SELECT kd_dokter, nm_dokter 
-    FROM dokter 
-    WHERE status = '1' 
-    ORDER BY nm_dokter ASC
-")->fetchAll();
+// Daftar dokter yang memiliki data pada tab dan rentang tanggal terpilih.
+if ($tab === 'ranap') {
+    $kolom_tanggal_ranap = ($basis_tgl === 'masuk') ? 'ki.tgl_masuk' : 'ki.tgl_keluar';
+    $sql_dokter = "
+        SELECT d.kd_dokter, d.nm_dokter
+        FROM dokter d
+        WHERE d.status = '1'
+          AND EXISTS (
+              SELECT 1
+              FROM reg_periksa rp
+              INNER JOIN kamar_inap ki ON ki.no_rawat = rp.no_rawat
+              WHERE (rp.kd_dokter = d.kd_dokter OR EXISTS (
+                  SELECT 1 FROM dpjp_ranap dr
+                  WHERE dr.no_rawat = rp.no_rawat AND dr.kd_dokter = d.kd_dokter
+              ))
+                AND rp.status_lanjut = 'Ranap'
+                AND {$kolom_tanggal_ranap} BETWEEN ? AND ?
+          )
+        ORDER BY d.nm_dokter ASC
+    ";
+} else {
+    $sql_dokter = "
+        SELECT d.kd_dokter, d.nm_dokter
+        FROM dokter d
+        WHERE d.status = '1'
+          AND EXISTS (
+              SELECT 1
+              FROM reg_periksa rp
+              WHERE rp.kd_dokter = d.kd_dokter
+                AND rp.status_lanjut = 'Ralan'
+                AND rp.tgl_registrasi BETWEEN ? AND ?
+          )
+        ORDER BY d.nm_dokter ASC
+    ";
+}
+$stmt_dokter = $conn->prepare($sql_dokter);
+$stmt_dokter->execute([$tgl_awal, $tgl_akhir]);
+$list_dokter = $stmt_dokter->fetchAll();
 
 // ----------------------------------------------------------------------------
 // 5. QUERY UTAMA BERDASARKAN TAB (RAJAL vs RANAP)
@@ -335,12 +359,6 @@ if ($tab === 'ranap') {
         $params[] = $filter_pj;
     }
 
-    // Filter Poliklinik
-    if (!empty($kd_poli)) {
-        $conditions[] = "r.kd_poli = ?";
-        $params[] = $kd_poli;
-    }
-
     // Filter Dokter
     if (!empty($kd_dokter)) {
         $conditions[] = "r.kd_dokter = ?";
@@ -354,6 +372,32 @@ if ($tab === 'ranap') {
         for ($i = 0; $i < 6; $i++) {
             $params[] = $kw;
         }
+    }
+
+    // Opsi poli mengikuti data yang lolos filter aktif (termasuk tanggal),
+    // dengan pengecualian filter poli itu sendiri agar pilihan lain tetap tersedia.
+    $where_poli_options = count($conditions) > 0 ? " WHERE " . implode(" AND ", $conditions) : "";
+    $sql_poli_options = "
+        SELECT DISTINCT pol.kd_poli, pol.nm_poli
+        FROM reg_periksa r
+        INNER JOIN pasien p ON r.no_rkm_medis = p.no_rkm_medis
+        INNER JOIN penjab pj ON r.kd_pj = pj.kd_pj
+        INNER JOIN dokter d ON r.kd_dokter = d.kd_dokter
+        INNER JOIN poliklinik pol ON r.kd_poli = pol.kd_poli
+        LEFT JOIN (
+            SELECT no_rawat, MAX(no_sep) AS no_sep FROM bridging_sep GROUP BY no_rawat
+        ) sep ON r.no_rawat = sep.no_rawat
+        {$where_poli_options}
+        ORDER BY pol.nm_poli ASC
+    ";
+    $stmt_poli = $conn->prepare($sql_poli_options);
+    $stmt_poli->execute($params);
+    $list_poli = $stmt_poli->fetchAll();
+
+    // Filter Poliklinik untuk hasil tabel, bukan untuk daftar opsinya.
+    if (!empty($kd_poli)) {
+        $conditions[] = "r.kd_poli = ?";
+        $params[] = $kd_poli;
     }
 
     $where_sql = count($conditions) > 0 ? " WHERE " . implode(" AND ", $conditions) : "";
@@ -489,7 +533,7 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
 
     echo '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">';
     echo '<head><meta charset="utf-8">';
-    echo '<style>th { background-color: #047857; color: #ffffff; font-weight: bold; padding: 8px; border: 1px solid #999; } td { padding: 6px; border: 1px solid #ccc; }</style>';
+    echo '<style>th { background-color: #0f7541; color: #ffffff; font-weight: bold; padding: 8px; border: 1px solid #999; } td { padding: 6px; border: 1px solid #ccc; }</style>';
     echo '</head><body>';
     echo '<h3>DASHBOARD MONITORING KELENGKAPAN RESUME MEDIS (' . strtoupper($tab) . ')</h3>';
     echo '<p><b>RS KARTIKA HUSADA JATIASIH</b><br>';
@@ -565,12 +609,12 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
 
     <style>
         :root {
-            --primary: #047857;
-            --primary-dark: #065f46;
+            --primary: #0f7541;
+            --primary-dark: #0b5730;
             --primary-light: #ecfdf5;
-            --accent: #0284c7;
+            --accent: #e67e22;
             --success: #16a34a;
-            --warning: #d97706;
+            --warning: #e67e22;
             --danger: #dc2626;
             --bg-body: #f8fafc;
             --card-bg: #ffffff;
@@ -682,7 +726,7 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
             background: var(--primary);
             color: #ffffff;
             border-color: var(--primary);
-            box-shadow: 0 4px 10px rgba(4, 120, 87, 0.2);
+            box-shadow: 0 4px 10px rgba(15, 117, 65, 0.2);
         }
         .tab-btn .badge-pill {
             background: rgba(255,255,255,0.25);
@@ -698,9 +742,18 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
         /* Metric Cards */
         .metrics-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
+            grid-template-columns: repeat(5, minmax(0, 1fr));
             gap: 14px;
             margin-bottom: 18px;
+        }
+        @media (max-width: 1100px) {
+            .metrics-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+        }
+        @media (max-width: 700px) {
+            .metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (max-width: 440px) {
+            .metrics-grid { grid-template-columns: 1fr; }
         }
         .metric-card {
             background: #ffffff;
@@ -724,7 +777,7 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
             bottom: 0;
             width: 4px;
         }
-        .card-total::before   { background: #3b82f6; }
+        .card-total::before   { background: #e67e22; }
         .card-lengkap::before { background: var(--success); }
         .card-belum::before   { background: var(--danger); }
         .card-rate::before    { background: var(--primary); }
@@ -752,11 +805,11 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
             justify-content: center;
             font-size: 14px;
         }
-        .icon-total   { background: #eff6ff; color: #2563eb; }
+        .icon-total   { background: #fff4e8; color: #e67e22; }
         .icon-lengkap { background: #dcfce7; color: var(--success); }
         .icon-belum   { background: #fee2e2; color: var(--danger); }
         .icon-rate    { background: #ecfdf5; color: var(--primary); }
-        .icon-bpjs    { background: #e0f2fe; color: var(--accent); }
+        .icon-bpjs    { background: #eaf5ee; color: var(--accent); }
 
         .metric-value {
             font-size: 26px;
@@ -850,7 +903,7 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
         }
         .form-control:focus, .form-select:focus {
             border-color: var(--primary);
-            box-shadow: 0 0 0 3px rgba(4, 120, 87, 0.12);
+            box-shadow: 0 0 0 3px rgba(15, 117, 65, 0.12);
         }
 
         /* Custom Searchable Select (Search di dalam Select Box) */
@@ -879,7 +932,7 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
         }
         .searchable-select-wrap.active .searchable-select-trigger {
             border-color: var(--primary);
-            box-shadow: 0 0 0 3px rgba(4, 120, 87, 0.12);
+            box-shadow: 0 0 0 3px rgba(15, 117, 65, 0.12);
         }
         .searchable-select-trigger .selected-text {
             white-space: nowrap;
@@ -937,7 +990,7 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
         }
         .searchable-select-search input:focus {
             border-color: var(--primary);
-            box-shadow: 0 0 0 2px rgba(4, 120, 87, 0.15);
+            box-shadow: 0 0 0 2px rgba(15, 117, 65, 0.15);
         }
         .searchable-select-search .search-icon {
             position: absolute;
@@ -1006,8 +1059,8 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
         .btn-primary:hover { background: var(--primary-dark); }
         .btn-danger  { background: var(--danger); color: #fff; }
         .btn-danger:hover  { background: #b91c1c; }
-        .btn-excel   { background: #15803d; color: #fff; }
-        .btn-excel:hover   { background: #166534; }
+        .btn-excel   { background: #0f7541; color: #fff; }
+        .btn-excel:hover   { background: #0b5730; }
         .btn-reset   { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
         .btn-reset:hover   { background: #e2e8f0; }
 
@@ -1144,10 +1197,10 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
             letter-spacing: 0.2px;
             white-space: nowrap;
         }
-        .badge-lengkap { background: #dcfce7; color: #15803d; border: 1px solid #bbf7d0; }
+        .badge-lengkap { background: #dcfce7; color: #0f7541; border: 1px solid #bbf7d0; }
         .badge-belum   { background: #fee2e2; color: #b91c1c; border: 1px solid #fecaca; }
-        .badge-bpjs    { background: #e0f2fe; color: #0369a1; }
-        .badge-umum    { background: #fef3c7; color: #b45309; }
+        .badge-bpjs    { background: #eaf5ee; color: #0f7541; }
+        .badge-umum    { background: #fff4e8; color: #e67e22; }
 
         .btn-view-resume {
             padding: 4px 9px;
@@ -1220,7 +1273,7 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
             color: #ffffff;
             border-color: var(--primary);
             font-weight: 700;
-            box-shadow: 0 2px 6px rgba(4, 120, 87, 0.25);
+            box-shadow: 0 2px 6px rgba(15, 117, 65, 0.25);
         }
         .page-link-btn:disabled {
             opacity: 0.35;
@@ -1407,9 +1460,9 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
                 <div class="metric-icon icon-bpjs"><i class="fa-solid fa-id-card"></i></div>
             </div>
             <div class="metric-value" style="font-size:20px; margin-top:4px;">
-                <span style="color:#0284c7;"><?= number_format($total_bpjs, 0, ',', '.') ?></span> 
+                <span style="color:#0f7541;"><?= number_format($total_bpjs, 0, ',', '.') ?></span> 
                 <span style="color:#cbd5e1; font-weight:400;">/</span> 
-                <span style="color:#b45309;"><?= number_format($total_nonbpjs, 0, ',', '.') ?></span>
+                <span style="color:#0f7541;"><?= number_format($total_nonbpjs, 0, ',', '.') ?></span>
             </div>
             <div class="metric-sub"><b><?= $total_bpjs ?></b> BPJS &bull; <b><?= $total_nonbpjs ?></b> Umum/Asuransi</div>
         </div>
@@ -1433,7 +1486,7 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
                 <?php if ($tab === 'ranap'): ?>
                 <div class="form-group">
                     <label class="form-label">Basis Tanggal Ranap</label>
-                    <select name="basis_tgl" class="form-select" style="font-weight:700; color:#0f766e;">
+                    <select name="basis_tgl" class="form-select" style="font-weight:700; color:#0f7541;">
                         <option value="pulang" <?= $basis_tgl === 'pulang' ? 'selected' : '' ?>>Tanggal Pulang (Keluar)</option>
                         <option value="masuk" <?= $basis_tgl === 'masuk' ? 'selected' : '' ?>>Tanggal Masuk Ranap</option>
                     </select>
@@ -1485,7 +1538,7 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
                                     <?php if ($filter_pj === 'semua'): ?><i class="fa-solid fa-check text-xs"></i><?php endif; ?>
                                 </div>
                                 <div class="searchable-select-option <?= $filter_pj === 'bpjs' ? 'selected' : '' ?>" data-val="bpjs" onclick="selectPenjabOption('bpjs', '⭐ Jaminan BPJS Saja')">
-                                    <span style="color:#0284c7; font-weight:600;">⭐ Jaminan BPJS Saja</span>
+                                    <span style="color:#e67e22; font-weight:600;">⭐ Jaminan BPJS Saja</span>
                                     <?php if ($filter_pj === 'bpjs'): ?><i class="fa-solid fa-check text-xs"></i><?php endif; ?>
                                 </div>
                                 <?php foreach ($list_penjab as $pj): 
@@ -1522,7 +1575,7 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
                 <!-- Filter Status Pulang Ranap (Sesuai Arahan Mas Amri) -->
                 <div class="form-group">
                     <label class="form-label"><i class="fa-solid fa-door-open text-amber-600"></i> Status Pulang Ranap</label>
-                    <select name="status_pulang" class="form-select" style="font-weight:600; color:#b45309;">
+                    <select name="status_pulang" class="form-select" style="font-weight:600; color:#e67e22;">
                         <option value="pulang_valid" <?= $status_pulang === 'pulang_valid' ? 'selected' : '' ?>>⭐ Pasien Pulang (Kecuali '-' & Pindah Kamar)</option>
                         <option value="Atas Persetujuan Dokter" <?= $status_pulang === 'Atas Persetujuan Dokter' ? 'selected' : '' ?>>1. Atas Persetujuan Dokter</option>
                         <option value="Rujuk" <?= $status_pulang === 'Rujuk' ? 'selected' : '' ?>>2. Rujuk</option>
@@ -1785,7 +1838,7 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
                                         <div style="font-weight:700; color:#0f172a; font-size:11.5px;"><?= htmlspecialchars(tglIndo($r['tgl_keluar'], false)) ?></div>
                                         <div style="font-size:10px; color:#059669;"><i class="fa-solid fa-check"></i> Sudah Pulang</div>
                                     <?php else: ?>
-                                        <span class="badge" style="background:#fef3c7; color:#b45309; font-size:10px;"><i class="fa-solid fa-bed"></i> Masih Dirawat</span>
+                                        <span class="badge" style="background:#fff4e8; color:#e67e22; font-size:10px;"><i class="fa-solid fa-bed"></i> Masih Dirawat</span>
                                     <?php endif; ?>
                                 </td>
                                 <td style="text-align:center; font-weight:700; color:#334155;"><?= htmlspecialchars($r['lama_inap'] ?? 0) ?> hr</td>
@@ -1794,9 +1847,9 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
                                         $sp = $r['stts_pulang'] ?? '-';
                                         $sp_color = '#334155'; $sp_bg = '#f1f5f9';
                                         if (in_array($sp, ['Atas Persetujuan Dokter', 'Sembuh', 'Membaik'])) {
-                                            $sp_color = '#15803d'; $sp_bg = '#dcfce7';
+                                            $sp_color = '#0f7541'; $sp_bg = '#dcfce7';
                                         } elseif ($sp === 'Rujuk') {
-                                            $sp_color = '#0369a1'; $sp_bg = '#e0f2fe';
+                                            $sp_color = '#0f7541'; $sp_bg = '#eaf5ee';
                                         } elseif (in_array($sp, ['Meninggal', '+'])) {
                                             $sp_color = '#991b1b'; $sp_bg = '#fee2e2';
                                         } elseif (in_array($sp, ['Atas Permintaan Sendiri', 'APS', 'Pulang Paksa'])) {
@@ -1820,8 +1873,8 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
                                     <?php 
                                         $st = $r['stts_periksa'] ?? 'Belum';
                                         $st_bg = '#f1f5f9'; $st_cl = '#475569';
-                                        if ($st === 'Sudah') { $st_bg = '#dcfce7'; $st_cl = '#166534'; }
-                                        elseif ($st === 'Belum') { $st_bg = '#fef3c7'; $st_cl = '#b45309'; }
+                                        if ($st === 'Sudah') { $st_bg = '#dcfce7'; $st_cl = '#0b5730'; }
+                                        elseif ($st === 'Belum') { $st_bg = '#fff4e8'; $st_cl = '#e67e22'; }
                                         elseif ($st === 'Batal') { $st_bg = '#fee2e2'; $st_cl = '#991b1b'; }
                                     ?>
                                     <span class="badge" style="background:<?= $st_bg ?>; color:<?= $st_cl ?>; font-size:10.5px; font-weight:600;">
@@ -1842,7 +1895,7 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
                                 <?php if (!empty($r['diagnosa_utama'])): ?>
                                     <div style="font-weight:600; color:#1e293b;"><?= htmlspecialchars($r['diagnosa_utama']) ?></div>
                                     <?php if (!empty($r['kd_diagnosa_utama'])): ?>
-                                        <small style="color:#0284c7; font-family:monospace;">[<?= htmlspecialchars($r['kd_diagnosa_utama']) ?>]</small>
+                                        <small style="color:#e67e22; font-family:monospace;">[<?= htmlspecialchars($r['kd_diagnosa_utama']) ?>]</small>
                                     <?php endif; ?>
                                 <?php else: ?>
                                     <span style="color:#94a3b8; font-style:italic;">-</span>
@@ -2343,7 +2396,7 @@ new Chart(ctxTrend, {
                 label: 'Total Pasien',
                 data: <?= json_encode($trend_total) ?>,
                 type: 'line',
-                borderColor: '#0284c7',
+                borderColor: '#e67e22',
                 backgroundColor: 'rgba(2, 132, 199, 0.1)',
                 borderWidth: 2,
                 tension: 0.3,

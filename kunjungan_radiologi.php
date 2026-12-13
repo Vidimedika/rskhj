@@ -70,7 +70,15 @@ if ($cari !== '') {
     $types .= 'sssss';
 }
 
-$sql = "SELECT pr.no_rawat, rp.no_rkm_medis, pasien.nm_pasien,
+$sql = "SELECT pr.no_rawat, rp.no_rkm_medis,
+               COALESCE((
+                   SELECT bs.no_sep
+                   FROM bridging_sep bs
+                   WHERE bs.no_rawat = pr.no_rawat
+                   ORDER BY bs.tglsep DESC, bs.no_sep DESC
+                   LIMIT 1
+               ), '-') AS no_sep,
+               pasien.nm_pasien,
                CASE 
                    WHEN pr.status = 'Ranap' THEN 'Ranap'
                    WHEN pr.status = 'Ralan' THEN 'Rajal'
@@ -677,6 +685,7 @@ if ($action === 'export') {
                     <th class="text-center">No.</th>
                     <th>No. Rawat</th>
                     <th>No. R.M.</th>
+                    <th>No. SEP</th>
                     <th>Nama Pasien</th>
                     <th class="text-center">Jenis Pasien</th>
                     <th>Unit Perujuk</th>
@@ -697,6 +706,7 @@ if ($action === 'export') {
                     <td class="text-center"><?= $no++ ?></td>
                     <td><?= $escape($row['no_rawat']) ?></td>
                     <td><?= $escape($row['no_rkm_medis']) ?></td>
+                    <td><?= $escape($row['no_sep']) ?></td>
                     <td class="fw-semibold"><?= $escape($row['nm_pasien']) ?></td>
                     <td class="text-center">
                         <?php if ($row['jenis_pasien'] === 'Rajal'): ?>
@@ -732,7 +742,7 @@ if ($action === 'export') {
                 </tr>
             <?php endforeach; ?>
             <?php if (empty($dataKunjungan)): ?>
-                <tr><td colspan="15" class="text-center text-muted py-4">Tidak ada data kunjungan radiologi pada periode ini.</td></tr>
+                <tr><td colspan="16" class="text-center text-muted py-4">Tidak ada data kunjungan radiologi pada periode ini.</td></tr>
             <?php endif; ?>
             </tbody>
         </table>
