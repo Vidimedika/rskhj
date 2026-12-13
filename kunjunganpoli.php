@@ -26,6 +26,115 @@ $kd_poli       = $_GET['kd_poli'] ?? 'semua';
 $kd_dokter     = $_GET['kd_dokter'] ?? 'semua';
 $kd_pj         = $_GET['kd_pj'] ?? 'semua';
 
+function isValidDateYmd($dateStr) {
+    if (!is_string($dateStr) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateStr)) {
+        return false;
+    }
+    $dt = DateTime::createFromFormat('Y-m-d', $dateStr);
+    return $dt && $dt->format('Y-m-d') === $dateStr;
+}
+
+function fetchMjknChartData(PDO $pdo, $tgl1, $tgl2, $kd_poli = 'semua', $kd_dokter = 'semua') {
+    $params = ['tgl1' => $tgl1, 'tgl2' => $tgl2];
+    $sql = "SELECT
+                r.tanggalperiksa,
+                COUNT(*) AS total_daftar,
+                SUM(CASE WHEN r.status = 'Checkin' THEN 1 ELSE 0 END) AS total_checkin,
+                SUM(CASE WHEN r.status = 'Belum' THEN 1 ELSE 0 END) AS total_belum,
+                SUM(CASE WHEN r.status = 'Batal' THEN 1 ELSE 0 END) AS total_batal
+            FROM referensi_mobilejkn_bpjs r
+            LEFT JOIN maping_poli_bpjs mp ON r.kodepoli = mp.kd_poli_bpjs
+            LEFT JOIN maping_dokter_dpjpvclaim md ON r.kodedokter = md.kd_dokter_bpjs
+            WHERE r.tanggalperiksa BETWEEN :tgl1 AND :tgl2";
+
+    if ($kd_poli !== 'semua' && $kd_poli !== '') {
+        $sql .= " AND mp.kd_poli_rs = :kd_poli";
+        $params['kd_poli'] = $kd_poli;
+    }
+    if ($kd_dokter !== 'semua' && $kd_dokter !== '') {
+        $sql .= " AND md.kd_dokter = :kd_dokter";
+        $params['kd_dokter'] = $kd_dokter;
+    }
+
+    $sql .= " GROUP BY r.tanggalperiksa ORDER BY r.tanggalperiksa ASC";
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($params);
+    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+    $result = [
+        'labels'  => [],
+        'daftar'  => [],
+        'checkin' => [],
+        'belum'   => [],
+        'batal'   => [],
+        'totals'  => [
+            'daftar'  => 0,
+            'checkin' => 0,
+            'belum'   => 0,
+            'batal'   => 0,
+        ],
+    ];
+
+    foreach ($rows as $rc) {
+        $jml_daftar  = (int)$rc['total_daftar'];
+        $jml_checkin = (int)$rc['total_checkin'];
+        $jml_belum   = (int)$rc['total_belum'];
+        $jml_batal   = (int)$rc['total_batal'];
+
+        $result['labels'][]  = date('d/m', strtotime($rc['tanggalperiksa']));
+        $result['daftar'][]  = $jml_daftar;
+        $result['checkin'][] = $jml_checkin;
+        $result['belum'][]   = $jml_belum;
+        $result['batal'][]   = $jml_batal;
+
+        $result['totals']['daftar']  += $jml_daftar;
+        $result['totals']['checkin'] += $jml_checkin;
+        $result['totals']['belum']   += $jml_belum;
+        $result['totals']['batal']   += $jml_batal;
+    }
+
+    return $result;
+}
+
+$raw_chart_tgl1 = $_GET['chart_tgl1'] ?? '';
+$raw_chart_tgl2 = $_GET['chart_tgl2'] ?? '';
+$is_custom_chart_period = isValidDateYmd($raw_chart_tgl1) && isValidDateYmd($raw_chart_tgl2);
+if ($is_custom_chart_period) {
+    $chart_tgl1 = $raw_chart_tgl1;
+    $chart_tgl2 = $raw_chart_tgl2;
+} else {
+    $chart_tgl1 = ($tgl1 === $tgl2) ? date('Y-m-01', strtotime($tgl2)) : $tgl1;
+    $chart_tgl2 = $tgl2;
+}
+if ($chart_tgl1 > $chart_tgl2) {
+    $tmp_tgl = $chart_tgl1;
+    $chart_tgl1 = $chart_tgl2;
+    $chart_tgl2 = $tmp_tgl;
+}
+
+if (($_GET['ajax'] ?? '') === 'chart_mjkn') {
+    header('Content-Type: application/json; charset=utf-8');
+    try {
+        $chart_data = fetchMjknChartData($pdo, $chart_tgl1, $chart_tgl2, $kd_poli, $kd_dokter);
+        echo json_encode([
+            'ok'            => true,
+            'chart_tgl1'    => $chart_tgl1,
+            'chart_tgl2'    => $chart_tgl2,
+            'periode_label' => 'Periode: ' . date('d-m-Y', strtotime($chart_tgl1)) . ' s/d ' . date('d-m-Y', strtotime($chart_tgl2)),
+            'labels'        => $chart_data['labels'],
+            'daftar'        => $chart_data['daftar'],
+            'checkin'       => $chart_data['checkin'],
+            'belum'         => $chart_data['belum'],
+            'batal'         => $chart_data['batal'],
+            'totals'        => $chart_data['totals'],
+        ]);
+    } catch (Exception $e) {
+        http_response_code(500);
+        echo json_encode(['ok' => false, 'message' => $e->getMessage()]);
+    }
+    exit;
+}
+
 // Ambil list Poli (hanya yang ada datanya pada periode terpilih), Dokter, dan Penjab untuk filter
 $sql_poli = "SELECT DISTINCT p.kd_poli, p.nm_poli
              FROM poliklinik p
@@ -90,6 +199,17 @@ $rekap_status_mjkn = [
     'Checkin' => 0,
     'Batal' => 0,
     'Gagal' => 0,
+];
+$mjkn_chart_labels = [];
+$mjkn_chart_daftar = [];
+$mjkn_chart_checkin = [];
+$mjkn_chart_belum = [];
+$mjkn_chart_batal = [];
+$mjkn_chart_totals = [
+    'daftar' => 0,
+    'checkin' => 0,
+    'belum' => 0,
+    'batal' => 0,
 ];
 try {
     $params = ['tgl1' => $tgl1, 'tgl2' => $tgl2];
@@ -293,6 +413,15 @@ try {
             $rekap_status_mjkn[$st_mjkn]++;
         }
     }
+
+    // Query Grafik Trend Harian Pendaftaran Mobile JKN
+    $chart_mjkn_data    = fetchMjknChartData($pdo, $chart_tgl1, $chart_tgl2, $kd_poli, $kd_dokter);
+    $mjkn_chart_labels  = $chart_mjkn_data['labels'];
+    $mjkn_chart_daftar  = $chart_mjkn_data['daftar'];
+    $mjkn_chart_checkin = $chart_mjkn_data['checkin'];
+    $mjkn_chart_belum   = $chart_mjkn_data['belum'];
+    $mjkn_chart_batal   = $chart_mjkn_data['batal'];
+    $mjkn_chart_totals  = $chart_mjkn_data['totals'];
 } catch (Exception $e) {
     $error_msg = $e->getMessage();
 }
@@ -687,6 +816,50 @@ try {
                     </div>
                 </div>
             </div>
+
+            <div class="row g-3 mt-3" id="grafikTrendMjkn">
+                <div class="col-12">
+                    <div class="rekap-box shadow-sm bg-white">
+                        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                            <div>
+                                <span class="fw-bold text-kh-hijau small d-block">GRAFIK TREND PENDAFTARAN MOBILE JKN</span>
+                                <small class="text-muted" id="mjknChartPeriodeText">
+                                    Periode: <?= htmlspecialchars(date('d-m-Y', strtotime($chart_tgl1))) ?> s/d <?= htmlspecialchars(date('d-m-Y', strtotime($chart_tgl2))) ?>
+                                    <?= (!$is_custom_chart_period && $tgl1 === $tgl2) ? '(Bulan Berjalan)' : '' ?>
+                                </small>
+                            </div>
+                            <form method="GET" action="#grafikTrendMjkn" id="formFilterChartMjkn" class="d-flex flex-wrap align-items-center gap-1">
+                                <input type="hidden" name="tgl1" value="<?= htmlspecialchars($tgl1) ?>">
+                                <input type="hidden" name="tgl2" value="<?= htmlspecialchars($tgl2) ?>">
+                                <input type="hidden" name="kd_poli" value="<?= htmlspecialchars($kd_poli) ?>">
+                                <input type="hidden" name="kd_dokter" value="<?= htmlspecialchars($kd_dokter) ?>">
+                                <input type="hidden" name="kd_pj" value="<?= htmlspecialchars($kd_pj) ?>">
+                                <input type="hidden" name="status_lanjut" value="<?= htmlspecialchars($status_lanjut) ?>">
+                                <input type="hidden" name="stts_priksa" value="<?= htmlspecialchars($stts_priksa) ?>">
+                                <input type="hidden" name="status_bayar" value="<?= htmlspecialchars($status_bayar) ?>">
+                                <input type="hidden" name="status" value="<?= htmlspecialchars($status) ?>">
+                                <span class="small fw-bold text-muted">Periode:</span>
+                                <input type="date" id="chartTgl1" name="chart_tgl1" class="form-control form-control-sm py-0" style="width: auto; font-size: 0.75rem;" value="<?= htmlspecialchars($chart_tgl1) ?>" required>
+                                <span class="small text-muted">s/d</span>
+                                <input type="date" id="chartTgl2" name="chart_tgl2" class="form-control form-control-sm py-0" style="width: auto; font-size: 0.75rem;" value="<?= htmlspecialchars($chart_tgl2) ?>" required>
+                                <button type="submit" id="btnFilterChartMjkn" class="btn btn-kh-hijau btn-sm py-0 px-2 fw-bold" style="font-size: 0.75rem;">Tampilkan</button>
+                            </form>
+                            <div class="d-flex flex-wrap gap-1">
+                                <span class="badge" id="badgeChartDaftar" style="background-color: #e67e22;">Daftar: <?= number_format($mjkn_chart_totals['daftar'], 0, ',', '.') ?></span>
+                                <span class="badge bg-success" id="badgeChartCheckin">Checkin: <?= number_format($mjkn_chart_totals['checkin'], 0, ',', '.') ?></span>
+                                <span class="badge bg-warning text-dark" id="badgeChartBelum">Belum: <?= number_format($mjkn_chart_totals['belum'], 0, ',', '.') ?></span>
+                                <span class="badge bg-danger" id="badgeChartBatal">Batal: <?= number_format($mjkn_chart_totals['batal'], 0, ',', '.') ?></span>
+                            </div>
+                        </div>
+                        <div id="mjknChartWrap" class="<?= empty($mjkn_chart_labels) ? 'd-none' : '' ?>" style="position: relative; height: 340px; width: 100%;">
+                            <canvas id="chartTrendMjkn"></canvas>
+                        </div>
+                        <div id="mjknChartEmpty" class="text-center text-muted small py-4 <?= !empty($mjkn_chart_labels) ? 'd-none' : '' ?>">
+                            Tidak ada data pendaftaran Mobile JKN pada periode ini.
+                        </div>
+                    </div>
+                </div>
+            </div>
             
             <div style="text-align:center; font-size:11px; color:#555; margin-top:30px; border-top:1px solid #ddd; padding-top:10px">
                 © <?= date('Y') ?> <b>VIDI MEDIKA KONSULTAN IT</b>. SMART IT FOR HEALTH.
@@ -704,6 +877,8 @@ try {
 <script src="https://cdn.datatables.net/buttons/2.4.1/js/buttons.bootstrap5.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script src="https://cdn.datatables.net/buttons/2.4.1/js/buttons.html5.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.2/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.2.0/dist/chartjs-plugin-datalabels.min.js"></script>
 
 <script>
 $(document).ready(function() {
@@ -917,6 +1092,205 @@ $(document).ready(function() {
         }
         mjknTable.columns.adjust().draw(false);
     });
+
+    var mjknChartCanvas = document.getElementById('chartTrendMjkn');
+    if (mjknChartCanvas && typeof Chart !== 'undefined') {
+        var mjknChartLabels  = <?= json_encode($mjkn_chart_labels) ?>;
+        var mjknChartDaftar  = <?= json_encode($mjkn_chart_daftar) ?>;
+        var mjknChartCheckin = <?= json_encode($mjkn_chart_checkin) ?>;
+        var mjknChartBelum   = <?= json_encode($mjkn_chart_belum) ?>;
+        var mjknChartBatal   = <?= json_encode($mjkn_chart_batal) ?>;
+        var showZeroBarLabel = mjknChartLabels.length <= 16;
+
+        function makeBarDataLabels(textColor) {
+            return {
+                display: function(ctx) {
+                    var val = Number(ctx.dataset.data[ctx.dataIndex] || 0);
+                    return val > 0 || showZeroBarLabel;
+                },
+                anchor: function(ctx) {
+                    var val = Number(ctx.dataset.data[ctx.dataIndex] || 0);
+                    var yMax = ctx.chart.scales.y ? ctx.chart.scales.y.max : 100;
+                    return (val >= yMax * 0.14) ? 'center' : 'end';
+                },
+                align: function(ctx) {
+                    var val = Number(ctx.dataset.data[ctx.dataIndex] || 0);
+                    var yMax = ctx.chart.scales.y ? ctx.chart.scales.y.max : 100;
+                    return (val >= yMax * 0.14) ? 'center' : 'top';
+                },
+                offset: 1,
+                clamp: true,
+                color: function(ctx) {
+                    var val = Number(ctx.dataset.data[ctx.dataIndex] || 0);
+                    var yMax = ctx.chart.scales.y ? ctx.chart.scales.y.max : 100;
+                    if (val === 0) return '#9ca3af';
+                    return (val >= yMax * 0.14) ? '#ffffff' : textColor;
+                },
+                font: {
+                    weight: 'bold',
+                    size: 10
+                },
+                formatter: function(val) {
+                    return Number(val || 0).toLocaleString('id-ID');
+                }
+            };
+        }
+
+        var mjknTrendChart = new Chart(mjknChartCanvas.getContext('2d'), {
+            type: 'bar',
+            data: {
+                labels: mjknChartLabels,
+                datasets: [
+                    {
+                        label: 'Checkin',
+                        data: mjknChartCheckin,
+                        backgroundColor: 'rgba(22, 163, 74, 0.85)',
+                        borderRadius: 4,
+                        order: 2,
+                        datalabels: makeBarDataLabels('#15803d')
+                    },
+                    {
+                        label: 'Belum',
+                        data: mjknChartBelum,
+                        backgroundColor: 'rgba(245, 158, 11, 0.85)',
+                        borderRadius: 4,
+                        order: 2,
+                        datalabels: makeBarDataLabels('#b45309')
+                    },
+                    {
+                        label: 'Batal',
+                        data: mjknChartBatal,
+                        backgroundColor: 'rgba(220, 38, 38, 0.85)',
+                        borderRadius: 4,
+                        order: 2,
+                        datalabels: makeBarDataLabels('#b91c1c')
+                    },
+                    {
+                        label: 'Daftar',
+                        data: mjknChartDaftar,
+                        type: 'line',
+                        borderColor: '#e67e22',
+                        backgroundColor: 'rgba(230, 126, 34, 0.12)',
+                        borderWidth: 2.5,
+                        tension: 0.3,
+                        fill: false,
+                        pointRadius: 4,
+                        pointBackgroundColor: '#ffffff',
+                        pointBorderColor: '#e67e22',
+                        pointBorderWidth: 2,
+                        order: 1,
+                        datalabels: {
+                            display: true,
+                            anchor: 'end',
+                            align: 'top',
+                            offset: 6,
+                            clamp: true,
+                            color: '#c2410c',
+                            backgroundColor: '#fff7ed',
+                            borderColor: '#e67e22',
+                            borderWidth: 1,
+                            borderRadius: 4,
+                            padding: { top: 1, bottom: 1, left: 4, right: 4 },
+                            font: {
+                                weight: 'bold',
+                                size: 10
+                            },
+                            formatter: function(val) {
+                                return Number(val || 0).toLocaleString('id-ID');
+                            }
+                        }
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: {
+                    legend: {
+                        position: 'top',
+                        labels: {
+                            boxWidth: 12,
+                            font: { size: 11, weight: 'bold' }
+                        }
+                    },
+                    tooltip: {
+                        mode: 'index',
+                        intersect: false
+                    }
+                },
+                scales: {
+                    x: {
+                        grid: { display: false }
+                    },
+                    y: {
+                        beginAtZero: true,
+                        grace: '18%',
+                        ticks: { precision: 0 }
+                    }
+                }
+            },
+            plugins: typeof ChartDataLabels !== 'undefined' ? [ChartDataLabels] : []
+        });
+
+        $('#formFilterChartMjkn').on('submit', function(e) {
+            e.preventDefault();
+            var cTgl1 = $('#chartTgl1').val();
+            var cTgl2 = $('#chartTgl2').val();
+            if (!cTgl1 || !cTgl2) return;
+
+            var $btn = $('#btnFilterChartMjkn');
+            $btn.prop('disabled', true).text('Memuat...');
+
+            var params = new URLSearchParams({
+                ajax: 'chart_mjkn',
+                chart_tgl1: cTgl1,
+                chart_tgl2: cTgl2,
+                kd_poli: <?= json_encode($kd_poli) ?>,
+                kd_dokter: <?= json_encode($kd_dokter) ?>
+            });
+
+            fetch('?' + params.toString())
+                .then(function(res) { return res.json(); })
+                .then(function(res) {
+                    if (!res || !res.ok) {
+                        throw new Error((res && res.message) ? res.message : 'Gagal memuat data grafik');
+                    }
+
+                    $('#chartTgl1').val(res.chart_tgl1);
+                    $('#chartTgl2').val(res.chart_tgl2);
+                    $('#mjknChartPeriodeText').text(res.periode_label);
+                    $('#badgeChartDaftar').text('Daftar: ' + Number(res.totals.daftar || 0).toLocaleString('id-ID'));
+                    $('#badgeChartCheckin').text('Checkin: ' + Number(res.totals.checkin || 0).toLocaleString('id-ID'));
+                    $('#badgeChartBelum').text('Belum: ' + Number(res.totals.belum || 0).toLocaleString('id-ID'));
+                    $('#badgeChartBatal').text('Batal: ' + Number(res.totals.batal || 0).toLocaleString('id-ID'));
+
+                    var hasData = Array.isArray(res.labels) && res.labels.length > 0;
+                    $('#mjknChartWrap').toggleClass('d-none', !hasData);
+                    $('#mjknChartEmpty').toggleClass('d-none', hasData);
+
+                    showZeroBarLabel = (res.labels || []).length <= 16;
+                    mjknTrendChart.data.labels = res.labels || [];
+                    mjknTrendChart.data.datasets[0].data = res.checkin || [];
+                    mjknTrendChart.data.datasets[1].data = res.belum || [];
+                    mjknTrendChart.data.datasets[2].data = res.batal || [];
+                    mjknTrendChart.data.datasets[3].data = res.daftar || [];
+                    mjknTrendChart.update();
+
+                    if (window.history && window.history.replaceState) {
+                        var currentUrl = new URL(window.location.href);
+                        currentUrl.searchParams.set('chart_tgl1', res.chart_tgl1);
+                        currentUrl.searchParams.set('chart_tgl2', res.chart_tgl2);
+                        window.history.replaceState({}, '', currentUrl.toString());
+                    }
+                })
+                .catch(function() {
+                    document.getElementById('formFilterChartMjkn').submit();
+                })
+                .finally(function() {
+                    $btn.prop('disabled', false).text('Tampilkan');
+                });
+        });
+    }
 });
 </script>
 
