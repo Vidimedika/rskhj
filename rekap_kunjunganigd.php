@@ -72,7 +72,8 @@ LEFT JOIN periksa_lab pl ON r.no_rawat=pl.no_rawat
 LEFT JOIN periksa_radiologi prad ON r.no_rawat=prad.no_rawat
 LEFT JOIN berkas_digital_perawatan bdp ON r.no_rawat=bdp.no_rawat
 LEFT JOIN permintaan_ranap pran ON r.no_rawat=pran.no_rawat
-WHERE r.tgl_registrasi BETWEEN ? AND ? 
+WHERE r.tgl_registrasi BETWEEN ? AND ?
+    AND r.stts <> 'Batal' 
     $where 
 GROUP BY r.no_rawat
 ORDER BY r.tgl_registrasi DESC, r.jam_reg DESC"; 
@@ -97,6 +98,7 @@ $all_rows    = [];
 $grand_siap  = 0;
 $grand_belum = 0;
 $hit         = array_fill_keys(array_values($komponen), 0);
+$rekap_dokter = [];
 
 while ($row = $res->fetch_assoc()) {
     $is_bpjs = (stripos($row['png_jawab'], 'BPJS') !== false);
@@ -108,6 +110,21 @@ while ($row = $res->fetch_assoc()) {
     $persen = round(($poin / $pembagi) * 100);
     $siap = ($persen >= 100);
     if ($siap) $grand_siap++; else $grand_belum++;
+
+    $kd_dokter = $row['kd_dokter'] ?? $row['nm_dokter'];
+    if (!isset($rekap_dokter[$kd_dokter])) {
+        $rekap_dokter[$kd_dokter] = [
+            'nama' => $row['nm_dokter'],
+            'total' => 0,
+            'triase_sudah' => 0, 'triase_belum' => 0,
+            'medis_sudah' => 0, 'medis_belum' => 0,
+            'spr_sudah' => 0, 'spr_belum' => 0
+        ];
+    }
+    $rekap_dokter[$kd_dokter]['total']++;
+    $rekap_dokter[$kd_dokter][$row['ada_triase'] ? 'triase_sudah' : 'triase_belum']++;
+    $rekap_dokter[$kd_dokter][$row['ada_igd'] ? 'medis_sudah' : 'medis_belum']++;
+    $rekap_dokter[$kd_dokter][$row['ada_spr'] ? 'spr_sudah' : 'spr_belum']++;
 
     if ($is_bpjs && $sep_ada) $hit['no_sep']++;
     foreach (['ada_igd','ada_triase','ada_resume','ada_lab','ada_rad','ada_berkas','ada_spr'] as $k) {
@@ -306,6 +323,45 @@ $display_rows = $isExport ? $all_rows : array_slice($all_rows, $offset, $limit);
     </div>
 </div>
 <?php endif; ?>
+
+<h3>Rekapitulasi Kelengkapan per Dokter</h3>
+<div class="scroll" style="max-height:300px; margin-bottom:15px;">
+    <table border="<?=$isExport ? '1' : '0'?>">
+        <thead>
+            <tr>
+                <th rowspan="2">Dokter</th><th rowspan="2">Total Pasien</th>
+                <th colspan="2">Triase</th><th colspan="2">Awal Medis (Medis IGD)</th><th colspan="2">SPR</th>
+            </tr>
+            <tr><th>Sudah Diisi</th><th>Belum Diisi</th><th>Sudah Diisi</th><th>Belum Diisi</th><th>Sudah Diisi</th><th>Belum Diisi</th></tr>
+        </thead>
+        <tbody>
+        <?php foreach ($rekap_dokter as $rekap): ?>
+            <tr>
+                <td class="txt-left"><?=htmlspecialchars($rekap['nama'])?></td>
+                <td><?=$rekap['total']?></td>
+                <td class="lengkap"><?=$rekap['triase_sudah']?></td><td class="kurang"><?=$rekap['triase_belum']?></td>
+                <td class="lengkap"><?=$rekap['medis_sudah']?></td><td class="kurang"><?=$rekap['medis_belum']?></td>
+                <td class="lengkap"><?=$rekap['spr_sudah']?></td><td class="kurang"><?=$rekap['spr_belum']?></td>
+            </tr>
+        <?php endforeach; ?>
+        <?php if (!$rekap_dokter): ?><tr><td colspan="8">Tidak ada data</td></tr><?php endif; ?>
+        </tbody>
+        <?php if ($rekap_dokter): ?>
+        <tfoot>
+            <tr class="footer-row">
+                <td class="txt-left">TOTAL</td>
+                <td><?=$total?></td>
+                <td><?=array_sum(array_column($rekap_dokter, 'triase_sudah'))?></td>
+                <td><?=array_sum(array_column($rekap_dokter, 'triase_belum'))?></td>
+                <td><?=array_sum(array_column($rekap_dokter, 'medis_sudah'))?></td>
+                <td><?=array_sum(array_column($rekap_dokter, 'medis_belum'))?></td>
+                <td><?=array_sum(array_column($rekap_dokter, 'spr_sudah'))?></td>
+                <td><?=array_sum(array_column($rekap_dokter, 'spr_belum'))?></td>
+            </tr>
+        </tfoot>
+        <?php endif; ?>
+    </table>
+</div>
 
 <?php if (!$isExport): ?>
 <div style="text-align:center; font-size:10px; color:#888; margin-top:20px;">
