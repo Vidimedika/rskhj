@@ -99,6 +99,7 @@ $grand_siap  = 0;
 $grand_belum = 0;
 $hit         = array_fill_keys(array_values($komponen), 0);
 $rekap_dokter = [];
+$tren_harian = [];
 
 while ($row = $res->fetch_assoc()) {
     $is_bpjs = (stripos($row['png_jawab'], 'BPJS') !== false);
@@ -125,6 +126,19 @@ while ($row = $res->fetch_assoc()) {
     $rekap_dokter[$kd_dokter][$row['ada_triase'] ? 'triase_sudah' : 'triase_belum']++;
     $rekap_dokter[$kd_dokter][$row['ada_igd'] ? 'medis_sudah' : 'medis_belum']++;
     $rekap_dokter[$kd_dokter][$row['ada_spr'] ? 'spr_sudah' : 'spr_belum']++;
+    $rekap_dokter[$kd_dokter]['lengkap_tiga'] =
+        ($rekap_dokter[$kd_dokter]['lengkap_tiga'] ?? 0)
+        + (!empty($row['ada_triase']) && !empty($row['ada_igd']) && !empty($row['ada_spr']) ? 1 : 0);
+
+    $tgl_tren = $row['tgl_registrasi'];
+    if (!isset($tren_harian[$tgl_tren])) {
+        $tren_harian[$tgl_tren] = ['total' => 0, 'triase' => 0, 'medis' => 0, 'spr' => 0, 'lengkap' => 0];
+    }
+    $tren_harian[$tgl_tren]['total']++;
+    $tren_harian[$tgl_tren]['triase'] += !empty($row['ada_triase']) ? 1 : 0;
+    $tren_harian[$tgl_tren]['medis'] += !empty($row['ada_igd']) ? 1 : 0;
+    $tren_harian[$tgl_tren]['spr'] += !empty($row['ada_spr']) ? 1 : 0;
+    $tren_harian[$tgl_tren]['lengkap'] += (!empty($row['ada_triase']) && !empty($row['ada_igd']) && !empty($row['ada_spr'])) ? 1 : 0;
 
     if ($is_bpjs && $sep_ada) $hit['no_sep']++;
     foreach (['ada_igd','ada_triase','ada_resume','ada_lab','ada_rad','ada_berkas','ada_spr'] as $k) {
@@ -190,6 +204,31 @@ $display_rows = $isExport ? $all_rows : array_slice($all_rows, $offset, $limit);
         .page-btn:hover { background: #fff3e0; border-color: var(--oranye-rs); color: #d35400; }
         .page-btn.active { background: var(--oranye-rs); border-color: var(--oranye-rs); color: #fff; }
         .page-btn.disabled { border-color: #cbd5e1; color: #94a3b8; pointer-events: none; background: #f8fafc; }
+        .dashboard-kepatuhan { margin-top: 18px; }
+        .dashboard-kepatuhan h3 { text-align: left; margin: 0 0 10px; }
+        .dashboard-doctor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-top: 12px; align-items: start; }
+        .dashboard-card { background: #fff; border: 1px solid #d9e2ec; border-radius: 8px; padding: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.04); }
+        .dashboard-card h4 { margin: 0 0 8px; color: var(--hijau-rs); font-size: 12px; }
+        .dashboard-card .scroll { max-height: 360px; }
+        .dashboard-note { color: #64748b; margin: 4px 0 10px; }
+        .trend-bar { display: inline-block; vertical-align: middle; width: 90px; height: 10px; margin-right: 6px; background: #edf1f5; border-radius: 5px; overflow: hidden; }
+        .trend-fill { display: block; height: 100%; border-radius: 5px; }
+        .triase-fill { background: #159447; }
+        .medis-fill { background: #1683c4; }
+        .spr-fill { background: #e67e22; }
+        .kepatuhan-chart-wrap { width: 100%; overflow-x: auto; margin: 8px 0 14px; }
+        .kepatuhan-chart { display: block; width: 100%; min-width: 650px; height: auto; }
+        .chart-axis-label { fill: #555; font: 10px Arial, sans-serif; }
+        .chart-legend { fill: #555; font: 10px Arial, sans-serif; }
+        .chart-bar-label { fill: #fff; font: bold 10px Arial, sans-serif; paint-order: stroke; stroke: rgba(0,0,0,.35); stroke-width: 2px; stroke-linejoin: round; }
+        .chart-total-label { fill: #c65300; font: bold 10px Arial, sans-serif; paint-order: stroke; stroke: #fff; stroke-width: 3px; stroke-linejoin: round; }
+        .document-chart-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+        .document-chart-card { border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px 2px; }
+        .document-chart-card h4 { margin-bottom: 2px; }
+        .doctor-chart-grid { display: grid; grid-template-columns: 1fr; gap: 12px; }
+        .doctor-chart-card { border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px; }
+        .doctor-chart-card h4 { margin-bottom: 4px; }
+        .doctor-chart { display: block; width: 100%; min-width: 760px; height: auto; }
     </style>
 </head>
 <body>
@@ -362,6 +401,163 @@ $display_rows = $isExport ? $all_rows : array_slice($all_rows, $offset, $limit);
         <?php endif; ?>
     </table>
 </div>
+
+<section class="dashboard-kepatuhan">
+    <h3>Dashboard Tren Kepatuhan Pengisian</h3>
+    <div class="dashboard-card">
+        <h4>Tren Harian Kepatuhan</h4>
+        <p class="dashboard-note">Kunjungan lengkap berarti Triase, Awal Medis IGD, dan SPR seluruhnya terisi.</p>
+        <?php
+        $jumlah_hari = count($tren_harian);
+        $maks_total = 0;
+        foreach ($tren_harian as $item_tren) $maks_total = max($maks_total, $item_tren['total']);
+        $skala_maks = max(5, (int)(ceil($maks_total / 5) * 5));
+        $grafik_kiri = 52; $grafik_atas = 22; $grafik_tinggi = 205; $grafik_lebar = 820;
+        $jarak_x = $jumlah_hari ? $grafik_lebar / $jumlah_hari : $grafik_lebar;
+        ?>
+        <div class="document-chart-grid">
+        <?php
+        $dokumen_grafik = [
+            'Triase' => 'triase',
+            'Awal Medis IGD' => 'medis',
+            'SPR' => 'spr'
+        ];
+        foreach ($dokumen_grafik as $nama_dokumen => $field_dokumen):
+        ?>
+        <div class="document-chart-card">
+            <h4>Tren Pengisian <?=htmlspecialchars($nama_dokumen)?></h4>
+            <div class="kepatuhan-chart-wrap">
+                <svg class="kepatuhan-chart" viewBox="0 0 900 285" role="img" aria-label="Tren <?=htmlspecialchars($nama_dokumen)?> terisi, belum diisi, dan total pasien per tanggal">
+                    <?php for ($tick = 0; $tick <= 5; $tick++):
+                        $nilai_tick = $skala_maks * $tick / 5;
+                        $y_tick = $grafik_atas + $grafik_tinggi - ($grafik_tinggi * $tick / 5);
+                    ?>
+                        <line x1="<?=$grafik_kiri?>" y1="<?=$y_tick?>" x2="<?=$grafik_kiri + $grafik_lebar?>" y2="<?=$y_tick?>" stroke="#e5e7eb" stroke-width="1" />
+                        <text x="<?=$grafik_kiri - 8?>" y="<?=$y_tick + 4?>" text-anchor="end" class="chart-axis-label"><?=round($nilai_tick)?></text>
+                    <?php endfor; ?>
+                    <?php
+                    $titik_total = [];
+                    $idx_hari = 0;
+                    foreach ($tren_harian as $tgl => $item_tren):
+                        $x_tengah = $grafik_kiri + ($idx_hari + 0.5) * $jarak_x;
+                        $lebar_batang = min(42, $jarak_x * 0.68);
+                        $y_dasar = $grafik_atas + $grafik_tinggi;
+                        $sudah = $item_tren[$field_dokumen];
+                        $belum = $item_tren['total'] - $sudah;
+                        $tinggi_sudah = $grafik_tinggi * $sudah / $skala_maks;
+                        $tinggi_belum = $grafik_tinggi * $belum / $skala_maks;
+                        $y_sudah = $y_dasar - $tinggi_sudah;
+                        $y_total = $y_dasar - ($grafik_tinggi * $item_tren['total'] / $skala_maks);
+                        $label_sudah_y = $tinggi_sudah >= 14 ? $y_sudah + $tinggi_sudah / 2 + 3 : max($grafik_atas + 11, $y_sudah - 3);
+                        $label_belum_y = $tinggi_belum >= 14 ? $y_total + $tinggi_belum / 2 + 3 : max($grafik_atas + 11, $y_total - 3);
+                        $titik_total[] = round($x_tengah, 2).','.round($y_total, 2);
+                        $label_tanggal = date('d/m', strtotime($tgl));
+                    ?>
+                        <rect x="<?=round($x_tengah - $lebar_batang / 2, 2)?>" y="<?=round($y_sudah, 2)?>" width="<?=round($lebar_batang, 2)?>" height="<?=round($tinggi_sudah, 2)?>" rx="3" fill="#28a745" />
+                        <rect x="<?=round($x_tengah - $lebar_batang / 2, 2)?>" y="<?=round($y_total, 2)?>" width="<?=round($lebar_batang, 2)?>" height="<?=round($tinggi_belum, 2)?>" rx="3" fill="#e53935" />
+                        <text x="<?=$x_tengah?>" y="<?=$label_sudah_y?>" text-anchor="middle" class="chart-bar-label"><?=$sudah?></text>
+                        <text x="<?=$x_tengah?>" y="<?=$label_belum_y?>" text-anchor="middle" class="chart-bar-label"><?=$belum?></text>
+                        <text x="<?=$x_tengah?>" y="<?=$y_dasar + 20?>" text-anchor="middle" class="chart-axis-label"><?=htmlspecialchars($label_tanggal)?></text>
+                    <?php $idx_hari++; endforeach; ?>
+                    <?php if ($titik_total): ?>
+                        <polyline points="<?=implode(' ', $titik_total)?>" fill="none" stroke="#ff8617" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" />
+                        <?php $idx_hari = 0; foreach ($tren_harian as $item_tren):
+                            $x_tengah = $grafik_kiri + ($idx_hari + 0.5) * $jarak_x;
+                            $y_total = $grafik_atas + $grafik_tinggi - ($grafik_tinggi * $item_tren['total'] / $skala_maks);
+                        ?>
+                            <circle cx="<?=$x_tengah?>" cy="<?=$y_total?>" r="3" fill="#fff" stroke="#ff8617" stroke-width="2" />
+                            <text x="<?=$x_tengah?>" y="<?=$y_total - 7?>" text-anchor="middle" class="chart-total-label"><?=$item_tren['total']?></text>
+                        <?php $idx_hari++; endforeach; ?>
+                    <?php endif; ?>
+                    <g class="chart-legend">
+                        <rect x="300" y="5" width="12" height="12" fill="#28a745"/><text x="317" y="15">Sudah Diisi</text>
+                        <rect x="410" y="5" width="12" height="12" fill="#e53935"/><text x="427" y="15">Belum Diisi</text>
+                        <line x1="545" y1="11" x2="563" y2="11" stroke="#ff8617" stroke-width="2.5"/><text x="569" y="15">Total Pasien</text>
+                    </g>
+                </svg>
+            </div>
+        </div>
+        <?php endforeach; ?>
+        </div>
+    </div>
+
+    <div class="dashboard-card" style="margin-top:12px;">
+        <h4>Dokter dengan Kunjungan Belum Terisi Terbanyak</h4>
+        <p class="dashboard-note">Grafik menampilkan 10 dokter dengan jumlah kunjungan belum terisi terbanyak untuk tiap dokumen. Tabel menampilkan angka lengkap.</p>
+        <div class="doctor-chart-grid">
+        <?php
+        $grafik_dokter = [
+            'Triase' => ['belum' => 'triase_belum', 'sudah' => 'triase_sudah'],
+            'Awal Medis IGD' => ['belum' => 'medis_belum', 'sudah' => 'medis_sudah'],
+            'SPR' => ['belum' => 'spr_belum', 'sudah' => 'spr_sudah']
+        ];
+        foreach ($grafik_dokter as $nama_dokumen => $field):
+            $peringkat_dokter = array_values(array_filter($rekap_dokter, function ($dokter) use ($field) { return $dokter[$field['belum']] > 0; }));
+            usort($peringkat_dokter, function ($a, $b) use ($field) { return $b[$field['belum']] <=> $a[$field['belum']]; });
+            $peringkat_dokter = array_slice($peringkat_dokter, 0, 10);
+            $maks_dokter = 0;
+            foreach ($peringkat_dokter as $dokter) $maks_dokter = max($maks_dokter, $dokter['total']);
+            $skala_dokter = max(5, (int)(ceil($maks_dokter / 5) * 5));
+            $n_dokter = count($peringkat_dokter);
+            $lebar_plot = 820;
+            $spasi_dokter = $n_dokter ? $lebar_plot / $n_dokter : $lebar_plot;
+        ?>
+            <div class="doctor-chart-card">
+                <h4>Belum Mengisi <?=htmlspecialchars($nama_dokumen)?></h4>
+                <div class="kepatuhan-chart-wrap">
+                    <svg class="doctor-chart" viewBox="0 0 920 390" role="img" aria-label="10 dokter dengan jumlah kunjungan <?=htmlspecialchars($nama_dokumen)?> belum diisi terbanyak">
+                        <?php for ($tick = 0; $tick <= 5; $tick++): $y_tick = 35 + 235 - (235 * $tick / 5); ?>
+                            <line x1="58" y1="<?=$y_tick?>" x2="888" y2="<?=$y_tick?>" stroke="#e5e7eb" />
+                            <text x="50" y="<?=$y_tick + 4?>" text-anchor="end" class="chart-axis-label"><?=round($skala_dokter * $tick / 5)?></text>
+                        <?php endfor; ?>
+                        <?php
+                        $titik_dokter = [];
+                        foreach ($peringkat_dokter as $i => $dokter):
+                            $x = 58 + ($i + 0.5) * $spasi_dokter;
+                            $bw = min(44, $spasi_dokter * 0.62);
+                            $base = 270;
+                            $h_sudah = 235 * $dokter[$field['sudah']] / $skala_dokter;
+                            $h_belum = 235 * $dokter[$field['belum']] / $skala_dokter;
+                            $y_total = $base - 235 * $dokter['total'] / $skala_dokter;
+                            $y_sudah = $base - $h_sudah;
+                            $label_sudah_y = $h_sudah >= 14 ? $y_sudah + $h_sudah / 2 + 3 : max(46, $y_sudah - 3);
+                            $label_belum_y = $h_belum >= 14 ? $y_total + $h_belum / 2 + 3 : max(46, $y_total - 3);
+                            $titik_dokter[] = round($x, 2).','.round($y_total, 2);
+                        ?>
+                            <rect x="<?=round($x - $bw / 2, 2)?>" y="<?=round($y_sudah, 2)?>" width="<?=round($bw, 2)?>" height="<?=round($h_sudah, 2)?>" rx="3" fill="#28a745" />
+                            <rect x="<?=round($x - $bw / 2, 2)?>" y="<?=round($y_total, 2)?>" width="<?=round($bw, 2)?>" height="<?=round($h_belum, 2)?>" rx="3" fill="#e53935" />
+                            <text x="<?=$x?>" y="<?=$label_sudah_y?>" text-anchor="middle" class="chart-bar-label"><?=$dokter[$field['sudah']]?></text>
+                            <text x="<?=$x?>" y="<?=$label_belum_y?>" text-anchor="middle" class="chart-bar-label"><?=$dokter[$field['belum']]?></text>
+                            <text x="<?=$x?>" y="290" text-anchor="end" transform="rotate(-40 <?=$x?> 290)" class="chart-axis-label"><?=htmlspecialchars($dokter['nama'])?></text>
+                        <?php endforeach; ?>
+                        <?php if ($titik_dokter): ?>
+                            <polyline points="<?=implode(' ', $titik_dokter)?>" fill="none" stroke="#ff8617" stroke-width="2.5" stroke-linejoin="round" />
+                            <?php foreach ($peringkat_dokter as $i => $dokter): $x = 58 + ($i + 0.5) * $spasi_dokter; $y = 270 - 235 * $dokter['total'] / $skala_dokter; ?>
+                                <circle cx="<?=$x?>" cy="<?=$y?>" r="3" fill="#fff" stroke="#ff8617" stroke-width="2" />
+                                <text x="<?=$x?>" y="<?=$y - 7?>" text-anchor="middle" class="chart-total-label"><?=$dokter['total']?></text>
+                            <?php endforeach; ?>
+                        <?php endif; ?>
+                        <g class="chart-legend">
+                            <rect x="300" y="5" width="12" height="12" fill="#28a745"/><text x="317" y="15">Sudah Diisi</text>
+                            <rect x="410" y="5" width="12" height="12" fill="#e53935"/><text x="427" y="15">Belum Diisi</text>
+                            <line x1="545" y1="11" x2="563" y2="11" stroke="#ff8617" stroke-width="2.5"/><text x="569" y="15">Total Pasien</text>
+                        </g>
+                    </svg>
+                </div>
+                <table>
+                    <thead><tr><th>Dokter</th><th>Total Pasien</th><th>Sudah Diisi</th><th>Belum Diisi</th></tr></thead>
+                    <tbody>
+                    <?php foreach ($peringkat_dokter as $dokter): ?>
+                        <tr><td class="txt-left"><?=htmlspecialchars($dokter['nama'])?></td><td><?=$dokter['total']?></td><td class="lengkap"><?=$dokter[$field['sudah']]?></td><td class="kurang"><?=$dokter[$field['belum']]?></td></tr>
+                    <?php endforeach; ?>
+                    <?php if (!$peringkat_dokter): ?><tr><td colspan="4">Tidak ada kunjungan yang belum diisi</td></tr><?php endif; ?>
+                    </tbody>
+                </table>
+            </div>
+        <?php endforeach; ?>
+        </div>
+    </div>
+</section>
 
 <?php if (!$isExport): ?>
 <div style="text-align:center; font-size:10px; color:#888; margin-top:20px;">
