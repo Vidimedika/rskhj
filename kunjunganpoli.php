@@ -84,6 +84,13 @@ $rekap_mjkn = 0;
 $rekap_onsite = 0;
 $rekap_resume_ada = 0;
 $rekap_resume_kosong = 0;
+$data_mjkn = [];
+$rekap_status_mjkn = [
+    'Belum' => 0,
+    'Checkin' => 0,
+    'Batal' => 0,
+    'Gagal' => 0,
+];
 try {
     $params = ['tgl1' => $tgl1, 'tgl2' => $tgl2];
     
@@ -242,6 +249,50 @@ try {
             $total_non_bpjs++;
         }
     }
+
+    // Query Referensi Pendaftaran Mobile JKN
+    $params_mjkn = ['tgl1' => $tgl1, 'tgl2' => $tgl2];
+    $sql_mjkn = "SELECT
+                    r.nobooking,
+                    r.no_rawat,
+                    r.norm,
+                    COALESCE(p.nm_pasien, '-') AS nm_pasien,
+                    r.nohp,
+                    r.nomorkartu,
+                    r.nik,
+                    r.tanggalperiksa,
+                    COALESCE(mp.nm_poli_bpjs, r.kodepoli) AS nm_poli_bpjs,
+                    COALESCE(md.nm_dokter_bpjs, r.kodedokter) AS nm_dokter_bpjs,
+                    r.jampraktek,
+                    r.jeniskunjungan,
+                    r.nomorreferensi,
+                    r.status
+                FROM referensi_mobilejkn_bpjs r
+                LEFT JOIN pasien p ON r.norm = p.no_rkm_medis
+                LEFT JOIN maping_poli_bpjs mp ON r.kodepoli = mp.kd_poli_bpjs
+                LEFT JOIN maping_dokter_dpjpvclaim md ON r.kodedokter = md.kd_dokter_bpjs
+                WHERE r.tanggalperiksa BETWEEN :tgl1 AND :tgl2";
+
+    if ($kd_poli != 'semua') {
+        $sql_mjkn .= " AND mp.kd_poli_rs = :kd_poli";
+        $params_mjkn['kd_poli'] = $kd_poli;
+    }
+    if ($kd_dokter != 'semua') {
+        $sql_mjkn .= " AND md.kd_dokter = :kd_dokter";
+        $params_mjkn['kd_dokter'] = $kd_dokter;
+    }
+
+    $sql_mjkn .= " ORDER BY r.tanggalperiksa ASC, r.no_rawat ASC";
+    $stmt_mjkn = $pdo->prepare($sql_mjkn);
+    $stmt_mjkn->execute($params_mjkn);
+    $data_mjkn = $stmt_mjkn->fetchAll(PDO::FETCH_ASSOC);
+
+    foreach ($data_mjkn as $row_mjkn) {
+        $st_mjkn = $row_mjkn['status'] ?? '';
+        if (isset($rekap_status_mjkn[$st_mjkn])) {
+            $rekap_status_mjkn[$st_mjkn]++;
+        }
+    }
 } catch (Exception $e) {
     $error_msg = $e->getMessage();
 }
@@ -273,6 +324,9 @@ try {
         .border-kh-hijau { border-bottom: 2px solid #0f7541 !important; }
         .page-item.active .page-link { background-color: #0f7541 !important; border-color: #0f7541 !important; }
         .page-link { color: #0f7541; }
+        .mjkn-table th, .mjkn-table td { white-space: nowrap; font-size: 0.72rem; vertical-align: middle; }
+        #mjknTable_wrapper .dataTables_filter input { width: 130px; font-size: 0.72rem; }
+        #mjknTable_wrapper .dataTables_info, #mjknTable_wrapper .page-link { font-size: 0.72rem; }
     </style>
 </head>
 <body>
@@ -418,6 +472,87 @@ try {
                                         <tr><td><?= htmlspecialchars($key) ?></td><td class="text-end fw-bold"><?= $val ?></td></tr>
                                     <?php endforeach; ?>
                                     <tr class="fw-bold"><td>Total Keseluruhan</td><td class="text-end"><?= count($data) ?></td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-6" id="mjknCardCol">
+                    <div class="rekap-box shadow-sm bg-white">
+                        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                            <div>
+                                <span class="fw-bold text-kh-hijau small d-block">Referensi Pendaftaran Mobile JKN</span>
+                                <div class="d-flex flex-wrap gap-1 mt-1">
+                                    <span class="badge bg-success">Total: <?= count($data_mjkn) ?></span>
+                                    <span class="badge bg-warning text-dark">Belum: <?= $rekap_status_mjkn['Belum'] ?></span>
+                                    <span class="badge bg-primary">Checkin: <?= $rekap_status_mjkn['Checkin'] ?></span>
+                                    <span class="badge bg-danger">Batal: <?= $rekap_status_mjkn['Batal'] ?></span>
+                                    <?php if ($rekap_status_mjkn['Gagal'] > 0): ?>
+                                        <span class="badge bg-dark">Gagal: <?= $rekap_status_mjkn['Gagal'] ?></span>
+                                    <?php endif; ?>
+                                </div>
+                            </div>
+                            <div class="d-flex align-items-center gap-1">
+                                <select id="filterStatusMjkn" class="form-select form-select-sm py-0" style="width: auto; font-size: 0.72rem;">
+                                    <option value="">Semua Status</option>
+                                    <option value="Belum">Belum</option>
+                                    <option value="Checkin">Checkin</option>
+                                    <option value="Batal">Batal</option>
+                                    <option value="Gagal">Gagal</option>
+                                </select>
+                                <button type="button" id="toggleMjknWidth" class="btn btn-outline-success btn-sm py-0 px-2" style="font-size: 0.72rem;">Perlebar</button>
+                            </div>
+                        </div>
+                        <div class="table-responsive">
+                            <table id="mjknTable" class="table table-hover table-bordered table-sm w-100 mb-0 mjkn-table">
+                                <thead class="text-center">
+                                    <tr>
+                                        <th>No.Rawat</th>
+                                        <th>No.RM</th>
+                                        <th>Nama Pasien</th>
+                                        <th>No.HP</th>
+                                        <th>No.Kartu</th>
+                                        <th>NIK</th>
+                                        <th>Tanggal</th>
+                                        <th>Poliklinik</th>
+                                        <th>Dokter</th>
+                                        <th>Jam Praktek</th>
+                                        <th>Jenis Kunjungan</th>
+                                        <th>Nomor Referensi</th>
+                                        <th>Status</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <?php foreach ($data_mjkn as $mjkn): ?>
+                                        <?php
+                                            $status_mjkn = $mjkn['status'] ?? '-';
+                                            $badge_status = 'bg-secondary';
+                                            if ($status_mjkn === 'Belum') {
+                                                $badge_status = 'bg-warning text-dark';
+                                            } elseif ($status_mjkn === 'Checkin') {
+                                                $badge_status = 'bg-success';
+                                            } elseif ($status_mjkn === 'Batal') {
+                                                $badge_status = 'bg-danger';
+                                            } elseif ($status_mjkn === 'Gagal') {
+                                                $badge_status = 'bg-dark';
+                                            }
+                                        ?>
+                                        <tr>
+                                            <td><?= htmlspecialchars($mjkn['no_rawat'] ?? '-') ?></td>
+                                            <td class="fw-bold text-kh-hijau"><?= htmlspecialchars($mjkn['norm'] ?? '-') ?></td>
+                                            <td><?= htmlspecialchars($mjkn['nm_pasien'] ?? '-') ?></td>
+                                            <td><?= htmlspecialchars($mjkn['nohp'] ?? '-') ?></td>
+                                            <td><?= htmlspecialchars($mjkn['nomorkartu'] ?? '-') ?></td>
+                                            <td><?= htmlspecialchars($mjkn['nik'] ?? '-') ?></td>
+                                            <td class="text-center"><?= htmlspecialchars($mjkn['tanggalperiksa'] ?? '-') ?></td>
+                                            <td><?= htmlspecialchars($mjkn['nm_poli_bpjs'] ?? '-') ?></td>
+                                            <td><?= htmlspecialchars($mjkn['nm_dokter_bpjs'] ?? '-') ?></td>
+                                            <td class="text-center"><?= htmlspecialchars($mjkn['jampraktek'] ?? '-') ?></td>
+                                            <td><?= htmlspecialchars($mjkn['jeniskunjungan'] ?? '-') ?></td>
+                                            <td><?= htmlspecialchars($mjkn['nomorreferensi'] ?? '-') ?></td>
+                                            <td class="text-center"><span class="badge <?= $badge_status ?>"><?= htmlspecialchars($status_mjkn) ?></span></td>
+                                        </tr>
+                                    <?php endforeach; ?>
                                 </tbody>
                             </table>
                         </div>
@@ -728,6 +863,59 @@ $(document).ready(function() {
                 }
             }
         ]
+    });
+
+    var mjknTable = $('#mjknTable').DataTable({
+        pageLength: 10,
+        lengthMenu: [[10, 25, 50, 100, -1], [10, 25, 50, 100, 'Semua']],
+        scrollX: true,
+        scrollY: '320px',
+        scrollCollapse: true,
+        order: [[0, 'asc']],
+        dom: '<"d-flex flex-wrap justify-content-between align-items-center gap-1 mb-2"Bf>rt<"d-flex flex-wrap justify-content-between align-items-center mt-2"ip>',
+        buttons: [
+            {
+                extend: 'excelHtml5',
+                text: 'Export Excel',
+                className: 'btn btn-kh-oranye btn-sm fw-bold py-0 px-2',
+                title: 'REFERENSI PENDAFTARAN MOBILE JKN',
+                messageTop: 'RS KARTIKA HUSADA JATIASIH\nPeriode: <?= htmlspecialchars(date("d-m-Y", strtotime($tgl1))) ?> s/d <?= htmlspecialchars(date("d-m-Y", strtotime($tgl2))) ?>\n',
+                filename: 'Referensi_MJKN_<?= htmlspecialchars($tgl1) ?>_sd_<?= htmlspecialchars($tgl2) ?>',
+                exportOptions: {
+                    columns: ':visible',
+                    format: {
+                        body: function (data, row, column, node) {
+                            return node.innerText || node.textContent;
+                        }
+                    }
+                }
+            }
+        ],
+        language: {
+            search: 'Cari:',
+            info: '_START_-_END_ dari _TOTAL_',
+            infoEmpty: '0 data',
+            infoFiltered: '(dari _MAX_)',
+            zeroRecords: 'Tidak ada data Referensi Mobile JKN',
+            paginate: { previous: 'Prev', next: 'Next' }
+        }
+    });
+
+    $('#filterStatusMjkn').on('change', function() {
+        var val = $(this).val();
+        mjknTable.column(12).search(val ? '^' + val + '$' : '', true, false).draw();
+    });
+
+    $('#toggleMjknWidth').on('click', function() {
+        var $col = $('#mjknCardCol');
+        if ($col.hasClass('col-md-6')) {
+            $col.removeClass('col-md-6').addClass('col-12');
+            $(this).text('Perkecil');
+        } else {
+            $col.removeClass('col-12').addClass('col-md-6');
+            $(this).text('Perlebar');
+        }
+        mjknTable.columns.adjust().draw(false);
     });
 });
 </script>
