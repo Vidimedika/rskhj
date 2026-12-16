@@ -29,11 +29,11 @@ $page        = isset($_GET['page']) ? max(1, (int)$_GET['page']) : 1;
 $offset      = ($page - 1) * $limit;
 
 // 3. LOGIKA QUERY
-// Filter Jenis Bayar BPJS Kesehatan sesuai Master Penanggung (kecuali 087: BPJS KETENAGAKERJAAN & NON: NON BPJS)
+// Filter Jenis Bayar BPJS Kesehatan (494: BPJS KELAS 1, 495: BPJS KELAS 2, 496: BPJS KELAS 3, BPJ: BPJS)
 $where = [
     "r.status_lanjut='Ralan'",
     "r.stts <> 'Batal'",
-    "r.kd_pj IN ('025', '143', '208', '380', '494', '495', '496')"
+    "r.kd_pj IN ('494', '495', '496', 'BPJ')"
 ];
 $params = [];
 $types = "";
@@ -197,6 +197,9 @@ function renderStatus($val, $isExcel) {
         .page-btn:hover { background: #e8f5e9; }
         .page-btn.active { background: #0a7c3b; color: #fff; }
         .page-btn.disabled { border-color: #ccc; color: #aaa; pointer-events: none; background: #f5f5f5; }
+        .total-pasien-box { margin-left: auto; background: #fff; border: 1px solid #dee2e6; border-top: 3px solid #0a7c3b; border-radius: 8px; padding: 6px 14px; text-align: center; box-shadow: 0 2px 6px rgba(0,0,0,0.06); min-width: 110px; }
+        .total-pasien-label { display: block; font-size: 10px; font-weight: bold; color: #0a7c3b; margin-bottom: 2px; }
+        .total-pasien-val { font-size: 18px; font-weight: bold; color: #222; line-height: 1.1; }
     </style>
     <?php endif; ?>
 </head>
@@ -230,7 +233,7 @@ function renderStatus($val, $isExcel) {
                         $where_poli = [
                             "r.status_lanjut='Ralan'",
                             "r.stts <> 'Batal'",
-                            "r.kd_pj IN ('025', '143', '208', '380', '494', '495', '496')",
+                            "r.kd_pj IN ('494', '495', '496', 'BPJ')",
                             "r.tgl_registrasi BETWEEN ? AND ?"
                         ];
                         $params_poli = [$tgl_awal, $tgl_akhir];
@@ -267,7 +270,7 @@ function renderStatus($val, $isExcel) {
                         $where_doc = [
                             "r.status_lanjut='Ralan'",
                             "r.stts <> 'Batal'",
-                            "r.kd_pj IN ('025', '143', '208', '380', '494', '495', '496')",
+                            "r.kd_pj IN ('494', '495', '496', 'BPJ')",
                             "r.tgl_registrasi BETWEEN ? AND ?"
                         ];
                         $params_doc = [$tgl_awal, $tgl_akhir];
@@ -311,6 +314,10 @@ function renderStatus($val, $isExcel) {
                 <button type="submit" style="background:#0a7c3b; color:white; padding: 7px 15px; border:none; border-radius:4px; cursor:pointer; font-weight:bold;">CARI DATA</button>
                 <a href="?action=excel&tgl_awal=<?=$tgl_awal?>&tgl_akhir=<?=$tgl_akhir?>&kd_poli=<?=$kd_poli?>&kd_dokter=<?=$kd_dokter?>&stts_resume=<?=$stts_resume?>&search=<?=$search?>" style="background:#2e7d32; color:white; padding: 7px 15px; text-decoration:none; border-radius:4px; font-weight:bold;">EXPORT EXCEL</a>
                 <a href="?" style="text-decoration:none; font-size:11px; color:red; padding-bottom: 7px;">Reset</a>
+                <div class="total-pasien-box">
+                    <span class="total-pasien-label">Total Pasien</span>
+                    <span class="total-pasien-val"><?= number_format($stats['total'], 0, ',', '.') ?></span>
+                </div>
             </form>
         </div>
 
