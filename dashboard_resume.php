@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/auth.php';
 date_default_timezone_set('Asia/Jakarta');
 /**
  * ============================================================================
@@ -16,29 +17,36 @@ date_default_timezone_set('Asia/Jakarta');
  */
 
 // ----------------------------------------------------------------------------
-// 1. KONEKSI DATABASE (PDO MULTI-HOST FALLBACK)
+// 1. KONEKSI DATABASE (Reuse PDO dari auth/database.php + fallback)
 // ----------------------------------------------------------------------------
-$db_configs = [
-    ['host' => '192.168.10.29', 'db' => 'rskhj', 'user' => 'root', 'pass' => '1nternet'],
-    ['host' => 'localhost',     'db' => 'rskhj', 'user' => 'root', 'pass' => '1nternet'],
-    ['host' => 'localhost',     'db' => 'sik',   'user' => 'root', 'pass' => ''],
-];
-
 $conn = null;
 $conn_error = '';
+try {
+    $conn = rme_database();
+} catch (Throwable $e) {
+    $conn_error = $e->getMessage();
+}
 
-foreach ($db_configs as $cfg) {
-    try {
-        $dsn = "mysql:host={$cfg['host']};dbname={$cfg['db']};charset=utf8mb4";
-        $conn = new PDO($dsn, $cfg['user'], $cfg['pass'], [
-            PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
-            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            PDO::ATTR_TIMEOUT            => 3,
-        ]);
-        try { $conn->exec("SET time_zone = '+07:00'"); } catch (Exception $tz_e) {}
-        break;
-    } catch (PDOException $e) {
-        $conn_error = $e->getMessage();
+if (!$conn) {
+    $db_configs = [
+        ['host' => '192.168.10.29', 'db' => 'rskhj', 'user' => 'root', 'pass' => '1nternet'],
+        ['host' => 'localhost',     'db' => 'rskhj', 'user' => 'root', 'pass' => '1nternet'],
+        ['host' => 'localhost',     'db' => 'sik',   'user' => 'root', 'pass' => ''],
+    ];
+
+    foreach ($db_configs as $cfg) {
+        try {
+            $dsn = "mysql:host={$cfg['host']};dbname={$cfg['db']};charset=utf8mb4";
+            $conn = new PDO($dsn, $cfg['user'], $cfg['pass'], [
+                PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
+                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+                PDO::ATTR_TIMEOUT            => 3,
+            ]);
+            try { $conn->exec("SET time_zone = '+07:00'"); } catch (Exception $tz_e) {}
+            break;
+        } catch (PDOException $e) {
+            $conn_error = $e->getMessage();
+        }
     }
 }
 
@@ -258,14 +266,24 @@ if ($tab === 'ranap') {
 
     // Filter Kata Kunci
     if (!empty($keyword)) {
-        $conditions[] = "(r.no_rawat LIKE ? OR r.no_rkm_medis LIKE ? OR p.nm_pasien LIKE ? OR sep.no_sep LIKE ?)";
+        $conditions[] = "(r.no_rawat LIKE ? OR r.no_rkm_medis LIKE ? OR p.nm_pasien LIKE ? OR EXISTS (SELECT 1 FROM bridging_sep bs_k WHERE bs_k.no_rawat = r.no_rawat AND bs_k.no_sep LIKE ?))";
         $kw = "%" . $keyword . "%";
         for ($i = 0; $i < 4; $i++) {
             $params[] = $kw;
         }
     }
 
+    // Pre-filter kamar_inap agar GROUP BY tidak memindai seluruh riwayat kamar_inap
+    $ki_prefilter = "";
+    $ki_params = [];
+    if (!empty($tgl_awal) && !empty($tgl_akhir)) {
+        $ki_col = ($basis_tgl === 'masuk') ? 'tgl_masuk' : 'tgl_keluar';
+        $ki_prefilter = " WHERE k_in.no_rawat IN (SELECT DISTINCT no_rawat FROM kamar_inap WHERE {$ki_col} BETWEEN ? AND ?)";
+        $ki_params = [$tgl_awal, $tgl_akhir];
+    }
+
     $where_sql = count($conditions) > 0 ? " WHERE " . implode(" AND ", $conditions) : "";
+    $params = array_merge($ki_params, $params);
 
     $sql = "SELECT 
                 r.no_rawat,
@@ -283,15 +301,8 @@ if ($tab === 'ranap') {
                 ki.nm_bangsal,
                 ki.stts_pulang,
                 DATEDIFF(IF(ki.tgl_keluar IS NULL OR ki.tgl_keluar = '0000-00-00', CURDATE(), ki.tgl_keluar), ki.tgl_masuk) AS lama_inap,
-                COALESCE(sep.no_sep, '-') AS no_sep,
-                COALESCE(
-                    (SELECT GROUP_CONCAT(DISTINCT d.nm_dokter SEPARATOR ' | ') 
-                     FROM dpjp_ranap dr 
-                     JOIN dokter d ON dr.kd_dokter = d.kd_dokter 
-                     WHERE dr.no_rawat = r.no_rawat),
-                    d_reg.nm_dokter,
-                    '-'
-                ) AS dpjp,
+                '-' AS no_sep,
+                COALESCE(d_reg.nm_dokter, '-') AS dpjp,
                 IF(rs.no_rawat IS NOT NULL, 'Lengkap', 'Belum Diisi') AS status_resume,
                 rs.diagnosa_utama,
                 rs.kd_diagnosa_utama,
@@ -316,13 +327,11 @@ if ($tab === 'ranap') {
                 FROM kamar_inap k_in
                 INNER JOIN kamar k ON k_in.kd_kamar = k.kd_kamar
                 INNER JOIN bangsal b ON k.kd_bangsal = b.kd_bangsal
+                {$ki_prefilter}
                 GROUP BY k_in.no_rawat
             ) ki ON r.no_rawat = ki.no_rawat
             LEFT JOIN resume_pasien_ranap rs ON r.no_rawat = rs.no_rawat
             LEFT JOIN dokter d_reg ON r.kd_dokter = d_reg.kd_dokter
-            LEFT JOIN (
-                SELECT no_rawat, MAX(no_sep) as no_sep FROM bridging_sep GROUP BY no_rawat
-            ) sep ON r.no_rawat = sep.no_rawat
             $where_sql
             ORDER BY ki.tgl_keluar DESC, ki.tgl_masuk DESC, r.no_rawat DESC";
 
@@ -367,32 +376,30 @@ if ($tab === 'ranap') {
 
     // Filter Kata Kunci
     if (!empty($keyword)) {
-        $conditions[] = "(r.no_rawat LIKE ? OR r.no_rkm_medis LIKE ? OR p.nm_pasien LIKE ? OR d.nm_dokter LIKE ? OR pol.nm_poli LIKE ? OR sep.no_sep LIKE ?)";
+        $conditions[] = "(r.no_rawat LIKE ? OR r.no_rkm_medis LIKE ? OR p.nm_pasien LIKE ? OR d.nm_dokter LIKE ? OR pol.nm_poli LIKE ? OR EXISTS (SELECT 1 FROM bridging_sep bs_k WHERE bs_k.no_rawat = r.no_rawat AND bs_k.no_sep LIKE ?))";
         $kw = "%" . $keyword . "%";
         for ($i = 0; $i < 6; $i++) {
             $params[] = $kw;
         }
     }
 
-    // Opsi poli mengikuti data yang lolos filter aktif (termasuk tanggal),
-    // dengan pengecualian filter poli itu sendiri agar pilihan lain tetap tersedia.
-    $where_poli_options = count($conditions) > 0 ? " WHERE " . implode(" AND ", $conditions) : "";
-    $sql_poli_options = "
-        SELECT DISTINCT pol.kd_poli, pol.nm_poli
-        FROM reg_periksa r
-        INNER JOIN pasien p ON r.no_rkm_medis = p.no_rkm_medis
-        INNER JOIN penjab pj ON r.kd_pj = pj.kd_pj
-        INNER JOIN dokter d ON r.kd_dokter = d.kd_dokter
-        INNER JOIN poliklinik pol ON r.kd_poli = pol.kd_poli
-        LEFT JOIN (
-            SELECT no_rawat, MAX(no_sep) AS no_sep FROM bridging_sep GROUP BY no_rawat
-        ) sep ON r.no_rawat = sep.no_rawat
-        {$where_poli_options}
-        ORDER BY pol.nm_poli ASC
-    ";
-    $stmt_poli = $conn->prepare($sql_poli_options);
-    $stmt_poli->execute($params);
-    $list_poli = $stmt_poli->fetchAll();
+    // Opsi poli hanya query terpisah jika filter kd_poli sedang aktif (jika kosong, dibangun dari $raw_rows)
+    if (!empty($kd_poli)) {
+        $where_poli_options = count($conditions) > 0 ? " WHERE " . implode(" AND ", $conditions) : "";
+        $sql_poli_options = "
+            SELECT DISTINCT pol.kd_poli, pol.nm_poli
+            FROM reg_periksa r
+            INNER JOIN pasien p ON r.no_rkm_medis = p.no_rkm_medis
+            INNER JOIN penjab pj ON r.kd_pj = pj.kd_pj
+            INNER JOIN dokter d ON r.kd_dokter = d.kd_dokter
+            INNER JOIN poliklinik pol ON r.kd_poli = pol.kd_poli
+            {$where_poli_options}
+            ORDER BY pol.nm_poli ASC
+        ";
+        $stmt_poli = $conn->prepare($sql_poli_options);
+        $stmt_poli->execute($params);
+        $list_poli = $stmt_poli->fetchAll();
+    }
 
     // Filter Poliklinik untuk hasil tabel, bukan untuk daftar opsinya.
     if (!empty($kd_poli)) {
@@ -402,7 +409,7 @@ if ($tab === 'ranap') {
 
     $where_sql = count($conditions) > 0 ? " WHERE " . implode(" AND ", $conditions) : "";
 
-    $sql = "SELECT 
+    $sql = "SELECT STRAIGHT_JOIN
                 r.no_rawat,
                 r.no_rkm_medis,
                 p.nm_pasien,
@@ -411,10 +418,11 @@ if ($tab === 'ranap') {
                 r.tgl_registrasi,
                 r.jam_reg,
                 r.stts AS stts_periksa,
+                r.kd_poli,
                 pol.nm_poli,
                 d.nm_dokter AS dpjp,
                 pj.png_jawab AS jaminan,
-                COALESCE(sep.no_sep, '-') AS no_sep,
+                '-' AS no_sep,
                 IF(rs.no_rawat IS NOT NULL, 'Lengkap', 'Belum Diisi') AS status_resume,
                 rs.diagnosa_utama,
                 rs.kd_diagnosa_utama,
@@ -428,9 +436,6 @@ if ($tab === 'ranap') {
             INNER JOIN dokter d ON r.kd_dokter = d.kd_dokter
             INNER JOIN poliklinik pol ON r.kd_poli = pol.kd_poli
             LEFT JOIN resume_pasien rs ON r.no_rawat = rs.no_rawat
-            LEFT JOIN (
-                SELECT no_rawat, MAX(no_sep) as no_sep FROM bridging_sep GROUP BY no_rawat
-            ) sep ON r.no_rawat = sep.no_rawat
             $where_sql
             ORDER BY r.tgl_registrasi DESC, r.jam_reg DESC, r.no_rawat DESC";
 }
@@ -438,6 +443,57 @@ if ($tab === 'ranap') {
 $stmt = $conn->prepare($sql);
 $stmt->execute($params);
 $raw_rows = $stmt->fetchAll();
+
+// Batch lookup SEP (dan DPJP Ranap) hanya untuk no_rawat yang tampil
+if (!empty($raw_rows)) {
+    $all_rawats = array_values(array_unique(array_column($raw_rows, 'no_rawat')));
+    $sep_map  = [];
+    $dpjp_map = [];
+    foreach (array_chunk($all_rawats, 500) as $chunk) {
+        $in = implode(',', array_fill(0, count($chunk), '?'));
+        $st_s = $conn->prepare("SELECT no_rawat, MAX(no_sep) AS no_sep FROM bridging_sep WHERE no_rawat IN ($in) GROUP BY no_rawat");
+        $st_s->execute($chunk);
+        while ($sr = $st_s->fetch()) {
+            $sep_map[$sr['no_rawat']] = $sr['no_sep'] ?: '-';
+        }
+        if ($tab === 'ranap') {
+            $st_d = $conn->prepare("SELECT dr.no_rawat, GROUP_CONCAT(DISTINCT d.nm_dokter SEPARATOR ' | ') AS dpjp
+                                    FROM dpjp_ranap dr
+                                    JOIN dokter d ON dr.kd_dokter = d.kd_dokter
+                                    WHERE dr.no_rawat IN ($in)
+                                    GROUP BY dr.no_rawat");
+            $st_d->execute($chunk);
+            while ($dr = $st_d->fetch()) {
+                if (!empty($dr['dpjp'])) {
+                    $dpjp_map[$dr['no_rawat']] = $dr['dpjp'];
+                }
+            }
+        }
+    }
+
+    $poli_seen = [];
+    foreach ($raw_rows as &$rr) {
+        $nr = $rr['no_rawat'];
+        if (isset($sep_map[$nr])) {
+            $rr['no_sep'] = $sep_map[$nr];
+        }
+        if ($tab === 'ranap' && isset($dpjp_map[$nr])) {
+            $rr['dpjp'] = $dpjp_map[$nr];
+        }
+        if ($tab === 'rajal' && empty($kd_poli) && !empty($rr['kd_poli'])) {
+            $poli_seen[$rr['kd_poli']] = $rr['nm_poli'] ?? '';
+        }
+    }
+    unset($rr);
+
+    if ($tab === 'rajal' && empty($kd_poli)) {
+        asort($poli_seen, SORT_NATURAL | SORT_FLAG_CASE);
+        $list_poli = [];
+        foreach ($poli_seen as $kp => $np) {
+            $list_poli[] = ['kd_poli' => $kp, 'nm_poli' => $np];
+        }
+    }
+}
 
 // ----------------------------------------------------------------------------
 // 6. METRIK STATISTIK & ANALITIK
@@ -536,7 +592,7 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
     echo '<style>th { background-color: #0f7541; color: #ffffff; font-weight: bold; padding: 8px; border: 1px solid #999; } td { padding: 6px; border: 1px solid #ccc; }</style>';
     echo '</head><body>';
     echo '<h3>DASHBOARD MONITORING KELENGKAPAN RESUME MEDIS (' . strtoupper($tab) . ')</h3>';
-    echo '<p><b>RS KARTIKA HUSADA JATIASIH</b><br>';
+    echo '<p><b>' . htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') . '</b><br>';
     echo 'Periode: ' . htmlspecialchars($tgl_awal) . ' s/d ' . htmlspecialchars($tgl_akhir) . '<br>';
     echo '<b>Total Pasien:</b> ' . number_format($total_pasien,0,',','.') . ' | ';
     echo '<b>Resume Lengkap:</b> ' . number_format($total_lengkap,0,',','.') . ' (' . $persen_lengkap . '%) | ';
@@ -592,7 +648,7 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Dashboard Monitoring Resume Medis (<?= strtoupper($tab) ?>) - RS Kartika Husada Jatiasih</title>
+    <title>Dashboard Monitoring Resume Medis (<?= strtoupper($tab) ?>) - <?= htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') ?></title>
     
     <!-- Google Fonts & Font Awesome 6 -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1355,6 +1411,8 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
 
 <div class="dashboard-container">
 
+    <?= rme_back_to_dashboard_bar() ?>
+
     <!-- 1. HEADER BRANDING & LOGO -->
     <header class="brand-header">
         <div class="brand-left">
@@ -1364,7 +1422,7 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
             </div>
             <div class="brand-titles">
                 <h1>Dashboard Monitoring Resume Medis Elektronik (RME)</h1>
-                <p>RS Kartika Husada Jatiasih &bull; Monitoring Pengisian Resume DPJP (Rawat Jalan & Rawat Inap)</p>
+                <p><?= htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') ?> &bull; Monitoring Pengisian Resume DPJP (Rawat Jalan & Rawat Inap)</p>
             </div>
         </div>
 
@@ -1930,7 +1988,7 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
 
     <!-- FOOTER COPYRIGHT -->
     <footer style="text-align:center; font-size:12px; color:#64748b; margin-top:28px; margin-bottom:12px; padding-top:16px; border-top:1px solid #e2e8f0; font-weight:600;">
-        &copy; <?= date('Y'); ?> IT RS Kartika Husada Jatiasih - Iqbal Alyansyah
+        &copy; <?= date('Y'); ?> IT <?= htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') ?> - Iqbal Alyansyah
     </footer>
 
 </div>

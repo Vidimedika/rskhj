@@ -1,4 +1,6 @@
 <?php
+require_once __DIR__ . '/auth.php';
+
 // Daftar kunjungan pemeriksaan radiologi dari SIMRS Khanza.
 $host = '192.168.10.29';
 $user = 'root';
@@ -301,7 +303,7 @@ if ($action === 'export') {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Kunjungan Radiologi - RS Kartika Husada Jatiasih</title>
+    <title>Kunjungan Radiologi - <?= htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') ?></title>
     <?php if ($action !== 'export'): ?>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
@@ -565,9 +567,10 @@ if ($action === 'export') {
 <body>
 <main class="page">
     <?php if ($action !== 'export'): ?>
+    <?= rme_back_to_dashboard_bar() ?>
     <div class="app-header">
         <h1><i class="fa-solid fa-hospital-user me-2"></i>Rekapitulasi Kunjungan Pemeriksaan Radiologi</h1>
-        <div class="hospital-name">RS Kartika Husada Jatiasih</div>
+        <div class="hospital-name"><?= htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') ?></div>
         <div class="integration-note"><i class="fa-solid fa-link me-1"></i> Terintegrasi dengan SIMRS Khanza</div>
     </div>
 

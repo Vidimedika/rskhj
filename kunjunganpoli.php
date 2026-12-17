@@ -1,13 +1,9 @@
 <?php
-// 1. KONFIGURASI KONEKSI
-$db_hostname = "192.168.10.29";
-$db_username = "root";
-$db_password = "1nternet";
-$db_name     = "rskhj";
+require_once __DIR__ . '/auth.php';
 
+// 1. KONFIGURASI KONEKSI (Reuse PDO dari auth/database.php)
 try {
-    $pdo = new PDO("mysql:host=$db_hostname;dbname=$db_name;charset=utf8", $db_username, $db_password);
-    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $pdo = rme_database();
 } catch (PDOException $e) {
     die("Koneksi Gagal: " . $e->getMessage());
 }
@@ -35,7 +31,9 @@ function isValidDateYmd($dateStr) {
 }
 
 function fetchMjknChartData(PDO $pdo, $tgl1, $tgl2, $kd_poli = 'semua', $kd_dokter = 'semua') {
-    $params = ['tgl1' => $tgl1, 'tgl2' => $tgl2];
+    $nb1 = str_replace('-', '', $tgl1) . '000000';
+    $nb2 = str_replace('-', '', $tgl2) . '999999';
+    $params = ['nb1' => $nb1, 'nb2' => $nb2, 'tgl1' => $tgl1, 'tgl2' => $tgl2];
     $sql = "SELECT
                 r.tanggalperiksa,
                 COUNT(*) AS total_daftar,
@@ -45,7 +43,8 @@ function fetchMjknChartData(PDO $pdo, $tgl1, $tgl2, $kd_poli = 'semua', $kd_dokt
             FROM referensi_mobilejkn_bpjs r
             LEFT JOIN maping_poli_bpjs mp ON r.kodepoli = mp.kd_poli_bpjs
             LEFT JOIN maping_dokter_dpjpvclaim md ON r.kodedokter = md.kd_dokter_bpjs
-            WHERE r.tanggalperiksa BETWEEN :tgl1 AND :tgl2";
+            WHERE r.nobooking BETWEEN :nb1 AND :nb2
+              AND r.tanggalperiksa BETWEEN :tgl1 AND :tgl2";
 
     if ($kd_poli !== 'semua' && $kd_poli !== '') {
         $sql .= " AND mp.kd_poli_rs = :kd_poli";
@@ -135,45 +134,48 @@ if (($_GET['ajax'] ?? '') === 'chart_mjkn') {
     exit;
 }
 
-// Ambil list Poli (hanya yang ada datanya pada periode terpilih), Dokter, dan Penjab untuk filter
-$sql_poli = "SELECT DISTINCT p.kd_poli, p.nm_poli
-             FROM poliklinik p
-             INNER JOIN reg_periksa r ON p.kd_poli = r.kd_poli
-             WHERE r.tgl_registrasi BETWEEN :tgl1 AND :tgl2";
-$params_poli = ['tgl1' => $tgl1, 'tgl2' => $tgl2];
-if ($status == 'non_batal' && $stts_priksa !== 'Batal') {
-    $sql_poli .= " AND r.stts <> 'Batal'";
-}
-if ($stts_priksa !== 'semua') {
-    $sql_poli .= " AND r.stts = :stts_priksa";
-    $params_poli['stts_priksa'] = $stts_priksa;
-}
-if ($status_lanjut != 'semua') {
-    $sql_poli .= " AND r.status_lanjut = :status_lanjut";
-    $params_poli['status_lanjut'] = $status_lanjut;
-}
-if ($kd_pj != 'semua') {
-    $sql_poli .= " AND r.kd_pj = :kd_pj";
-    $params_poli['kd_pj'] = $kd_pj;
-}
-if ($status_bayar !== 'semua') {
-    $kondisi_sudah_bayar_poli = "((r.status_lanjut = 'Ralan' AND EXISTS (SELECT 1 FROM nota_jalan nj WHERE nj.no_rawat = r.no_rawat AND nj.no_nota IS NOT NULL)) OR (r.status_lanjut = 'Ranap' AND EXISTS (SELECT 1 FROM nota_inap ni WHERE ni.no_rawat = r.no_rawat AND ni.no_nota IS NOT NULL)))";
-    $sql_poli .= $status_bayar === 'sudah'
-        ? " AND $kondisi_sudah_bayar_poli"
-        : " AND NOT $kondisi_sudah_bayar_poli";
-}
-$sql_poli .= " ORDER BY p.nm_poli";
-$stmt_poli = $pdo->prepare($sql_poli);
-$stmt_poli->execute($params_poli);
-$list_poli = $stmt_poli->fetchAll(PDO::FETCH_ASSOC);
+// Ambil list Penjab untuk filter; list Poli hanya query terpisah jika filter poli/dokter sedang aktif
+$list_poli = [];
+if ($kd_poli != 'semua' || $kd_dokter != 'semua') {
+    $sql_poli = "SELECT DISTINCT p.kd_poli, p.nm_poli
+                 FROM poliklinik p
+                 INNER JOIN reg_periksa r ON p.kd_poli = r.kd_poli
+                 LEFT JOIN nota_jalan nj ON r.status_lanjut = 'Ralan' AND nj.no_rawat = r.no_rawat
+                 LEFT JOIN nota_inap ni ON r.status_lanjut = 'Ranap' AND ni.no_rawat = r.no_rawat
+                 WHERE r.tgl_registrasi BETWEEN :tgl1 AND :tgl2";
+    $params_poli = ['tgl1' => $tgl1, 'tgl2' => $tgl2];
+    if ($status == 'non_batal' && $stts_priksa !== 'Batal') {
+        $sql_poli .= " AND r.stts <> 'Batal'";
+    }
+    if ($stts_priksa !== 'semua') {
+        $sql_poli .= " AND r.stts = :stts_priksa";
+        $params_poli['stts_priksa'] = $stts_priksa;
+    }
+    if ($status_lanjut != 'semua') {
+        $sql_poli .= " AND r.status_lanjut = :status_lanjut";
+        $params_poli['status_lanjut'] = $status_lanjut;
+    }
+    if ($kd_pj != 'semua') {
+        $sql_poli .= " AND r.kd_pj = :kd_pj";
+        $params_poli['kd_pj'] = $kd_pj;
+    }
+    if ($status_bayar !== 'semua') {
+        $kondisi_sudah_bayar_poli = "((r.status_lanjut = 'Ralan' AND nj.no_nota IS NOT NULL) OR (r.status_lanjut = 'Ranap' AND ni.no_nota IS NOT NULL))";
+        $sql_poli .= $status_bayar === 'sudah'
+            ? " AND $kondisi_sudah_bayar_poli"
+            : " AND NOT $kondisi_sudah_bayar_poli";
+    }
+    $sql_poli .= " ORDER BY p.nm_poli";
+    $stmt_poli = $pdo->prepare($sql_poli);
+    $stmt_poli->execute($params_poli);
+    $list_poli = $stmt_poli->fetchAll(PDO::FETCH_ASSOC);
 
-// Jika kd_poli yang dipilih sebelumnya tidak ada datanya pada periode ini, kembalikan ke 'semua'
-if ($kd_poli != 'semua' && !in_array($kd_poli, array_column($list_poli, 'kd_poli'), true)) {
-    $kd_poli = 'semua';
+    if ($kd_poli != 'semua' && !in_array($kd_poli, array_column($list_poli, 'kd_poli'), true)) {
+        $kd_poli = 'semua';
+    }
 }
 
-$list_dokter = $pdo->query("SELECT kd_dokter, nm_dokter FROM dokter WHERE status='1' ORDER BY nm_dokter")->fetchAll();
-$list_pj     = $pdo->query("SELECT kd_pj, png_jawab FROM penjab ORDER BY png_jawab")->fetchAll();
+$list_pj = $pdo->query("SELECT kd_pj, png_jawab FROM penjab ORDER BY png_jawab")->fetchAll();
 
 // 3. QUERY SQL (OPTIMIZED)
 $data = [];
@@ -214,14 +216,15 @@ $mjkn_chart_totals = [
 try {
     $params = ['tgl1' => $tgl1, 'tgl2' => $tgl2];
     
-    // Query Utama
-    $sql = "SELECT 
+    // Query Utama (Optimized: STRAIGHT_JOIN dari reg_periksa + PK LEFT JOIN + batch lookup)
+    $sql = "SELECT STRAIGHT_JOIN
                 reg_periksa.no_rawat, 
                 reg_periksa.no_rkm_medis, 
                 pasien.nm_pasien, 
                 pasien.no_ktp, 
                 pasien.jk, 
                 reg_periksa.tgl_registrasi, 
+                reg_periksa.kd_poli,
                 poliklinik.nm_poli, 
                 dokter.nm_dokter, 
                 reg_periksa.umurdaftar, 
@@ -232,36 +235,19 @@ try {
                 reg_periksa.status_poli,
                 reg_periksa.status_lanjut,
                 reg_periksa.stts,
-                CASE WHEN EXISTS (
-                    SELECT 1 FROM resume_pasien rp
-                    WHERE rp.no_rawat = reg_periksa.no_rawat
-                ) OR EXISTS (
-                    SELECT 1 FROM resume_pasien_ranap rpr
-                    WHERE rpr.no_rawat = reg_periksa.no_rawat
-                ) THEN 'Ada' ELSE '-' END AS resume,
-                CASE WHEN EXISTS (
-                    SELECT 1 FROM referensi_mobilejkn_bpjs mjkn
-                    WHERE mjkn.no_rawat = reg_periksa.no_rawat
-                ) THEN 'MJKN' ELSE 'Onsite' END AS pendaftaran_pasien,
-                CASE WHEN (reg_periksa.status_lanjut = 'Ralan' AND EXISTS (
-                    SELECT 1 FROM nota_jalan nj
-                    WHERE nj.no_rawat = reg_periksa.no_rawat AND nj.no_nota IS NOT NULL
-                )) OR (reg_periksa.status_lanjut = 'Ranap' AND EXISTS (
-                    SELECT 1 FROM nota_inap ni
-                    WHERE ni.no_rawat = reg_periksa.no_rawat AND ni.no_nota IS NOT NULL
-                )) THEN 'Sudah Bayar' ELSE 'Belum Bayar' END AS status_bayar,
-                COALESCE((SELECT GROUP_CONCAT(DISTINCT sep.no_sep ORDER BY sep.no_sep SEPARATOR ', ')
-                          FROM bridging_sep sep
-                          WHERE sep.no_rawat = reg_periksa.no_rawat), '-') AS no_sep,
-                COALESCE((SELECT GROUP_CONCAT(DISTINCT sk.no_surat SEPARATOR ', ')
-                          FROM bridging_sep sep
-                          INNER JOIN bridging_surat_kontrol_bpjs sk ON sk.no_sep = sep.no_sep
-                          WHERE sep.no_rawat = reg_periksa.no_rawat), '-') AS no_skdp
+                CASE WHEN rp.no_rawat IS NOT NULL OR rpr.no_rawat IS NOT NULL THEN 'Ada' ELSE '-' END AS resume,
+                CASE WHEN (reg_periksa.status_lanjut = 'Ralan' AND nj.no_nota IS NOT NULL)
+                       OR (reg_periksa.status_lanjut = 'Ranap' AND ni.no_nota IS NOT NULL)
+                     THEN 'Sudah Bayar' ELSE 'Belum Bayar' END AS status_bayar
             FROM reg_periksa 
             INNER JOIN pasien ON reg_periksa.no_rkm_medis = pasien.no_rkm_medis
             INNER JOIN poliklinik ON reg_periksa.kd_poli = poliklinik.kd_poli
             INNER JOIN dokter ON reg_periksa.kd_dokter = dokter.kd_dokter
             INNER JOIN penjab ON reg_periksa.kd_pj = penjab.kd_pj
+            LEFT JOIN resume_pasien rp ON rp.no_rawat = reg_periksa.no_rawat
+            LEFT JOIN resume_pasien_ranap rpr ON rpr.no_rawat = reg_periksa.no_rawat
+            LEFT JOIN nota_jalan nj ON reg_periksa.status_lanjut = 'Ralan' AND nj.no_rawat = reg_periksa.no_rawat
+            LEFT JOIN nota_inap ni ON reg_periksa.status_lanjut = 'Ranap' AND ni.no_rawat = reg_periksa.no_rawat
             WHERE reg_periksa.tgl_registrasi BETWEEN :tgl1 AND :tgl2";
 
     if ($status == 'non_batal' && $stts_priksa !== 'Batal') { 
@@ -288,7 +274,7 @@ try {
         $params['kd_pj'] = $kd_pj; 
     }
     if ($status_bayar !== 'semua') {
-        $kondisi_sudah_bayar = "((reg_periksa.status_lanjut = 'Ralan' AND EXISTS (SELECT 1 FROM nota_jalan nj WHERE nj.no_rawat = reg_periksa.no_rawat AND nj.no_nota IS NOT NULL)) OR (reg_periksa.status_lanjut = 'Ranap' AND EXISTS (SELECT 1 FROM nota_inap ni WHERE ni.no_rawat = reg_periksa.no_rawat AND ni.no_nota IS NOT NULL)))";
+        $kondisi_sudah_bayar = "((reg_periksa.status_lanjut = 'Ralan' AND nj.no_nota IS NOT NULL) OR (reg_periksa.status_lanjut = 'Ranap' AND ni.no_nota IS NOT NULL))";
         $sql .= $status_bayar === 'sudah'
             ? " AND $kondisi_sudah_bayar"
             : " AND NOT $kondisi_sudah_bayar";
@@ -300,6 +286,60 @@ try {
     $stmt->execute($params);
     $data = $stmt->fetchAll(PDO::FETCH_ASSOC);
     $total_pasien = count($data);
+
+    // Bangun dropdown poli langsung dari $data bila tidak difilter poli/dokter
+    if (empty($list_poli) && !empty($data)) {
+        $poli_seen = [];
+        foreach ($data as $row_p) {
+            $kp = $row_p['kd_poli'] ?? '';
+            if ($kp !== '' && !isset($poli_seen[$kp])) {
+                $poli_seen[$kp] = $row_p['nm_poli'] ?? '';
+            }
+        }
+        asort($poli_seen, SORT_NATURAL | SORT_FLAG_CASE);
+        foreach ($poli_seen as $kp => $np) {
+            $list_poli[] = ['kd_poli' => $kp, 'nm_poli' => $np];
+        }
+    }
+
+    // Batch lookup MJKN (range PRIMARY nobooking ±3 hari agar instan), SEP, dan SKDP
+    $mjkn_rawat_set = [];
+    $sep_map = [];
+    $skdp_map = [];
+    if (!empty($data)) {
+        $nb_min = date('Ymd', strtotime($tgl1 . ' -3 days')) . '000000';
+        $nb_max = date('Ymd', strtotime($tgl2 . ' +3 days')) . '999999';
+        $stmt_mjkn_set = $pdo->prepare("SELECT DISTINCT no_rawat FROM referensi_mobilejkn_bpjs WHERE nobooking BETWEEN :nb1 AND :nb2 AND no_rawat IS NOT NULL AND no_rawat <> ''");
+        $stmt_mjkn_set->execute(['nb1' => $nb_min, 'nb2' => $nb_max]);
+        while ($nr_m = $stmt_mjkn_set->fetchColumn()) {
+            $mjkn_rawat_set[$nr_m] = true;
+        }
+
+        $all_rawats = array_values(array_unique(array_column($data, 'no_rawat')));
+        foreach (array_chunk($all_rawats, 500) as $chunk) {
+            $in = implode(',', array_fill(0, count($chunk), '?'));
+            $st_sep = $pdo->prepare("SELECT sep.no_rawat,
+                                            GROUP_CONCAT(DISTINCT sep.no_sep ORDER BY sep.no_sep SEPARATOR ', ') AS no_sep,
+                                            GROUP_CONCAT(DISTINCT sk.no_surat SEPARATOR ', ') AS no_skdp
+                                     FROM bridging_sep sep
+                                     LEFT JOIN bridging_surat_kontrol_bpjs sk ON sk.no_sep = sep.no_sep
+                                     WHERE sep.no_rawat IN ($in)
+                                     GROUP BY sep.no_rawat");
+            $st_sep->execute($chunk);
+            while ($sr = $st_sep->fetch(PDO::FETCH_ASSOC)) {
+                $sep_map[$sr['no_rawat']] = !empty($sr['no_sep']) ? $sr['no_sep'] : '-';
+                $skdp_map[$sr['no_rawat']] = !empty($sr['no_skdp']) ? $sr['no_skdp'] : '-';
+            }
+        }
+
+        foreach ($data as &$row_enrich) {
+            $nr = $row_enrich['no_rawat'];
+            $row_enrich['pendaftaran_pasien'] = isset($mjkn_rawat_set[$nr]) ? 'MJKN' : 'Onsite';
+            $row_enrich['no_sep'] = $sep_map[$nr] ?? '-';
+            $row_enrich['no_skdp'] = $skdp_map[$nr] ?? '-';
+        }
+        unset($row_enrich);
+    }
 
     // Inisialisasi Grouping Rekapitulasi
     $rekap_lanjut   = [];
@@ -370,8 +410,10 @@ try {
         }
     }
 
-    // Query Referensi Pendaftaran Mobile JKN
-    $params_mjkn = ['tgl1' => $tgl1, 'tgl2' => $tgl2];
+    // Query Referensi Pendaftaran Mobile JKN (memanfaatkan PRIMARY KEY nobooking)
+    $nb_q1 = str_replace('-', '', $tgl1) . '000000';
+    $nb_q2 = str_replace('-', '', $tgl2) . '999999';
+    $params_mjkn = ['nb1' => $nb_q1, 'nb2' => $nb_q2, 'tgl1' => $tgl1, 'tgl2' => $tgl2];
     $sql_mjkn = "SELECT
                     r.nobooking,
                     r.no_rawat,
@@ -391,7 +433,8 @@ try {
                 LEFT JOIN pasien p ON r.norm = p.no_rkm_medis
                 LEFT JOIN maping_poli_bpjs mp ON r.kodepoli = mp.kd_poli_bpjs
                 LEFT JOIN maping_dokter_dpjpvclaim md ON r.kodedokter = md.kd_dokter_bpjs
-                WHERE r.tanggalperiksa BETWEEN :tgl1 AND :tgl2";
+                WHERE r.nobooking BETWEEN :nb1 AND :nb2
+                  AND r.tanggalperiksa BETWEEN :tgl1 AND :tgl2";
 
     if ($kd_poli != 'semua') {
         $sql_mjkn .= " AND mp.kd_poli_rs = :kd_poli";
@@ -407,21 +450,50 @@ try {
     $stmt_mjkn->execute($params_mjkn);
     $data_mjkn = $stmt_mjkn->fetchAll(PDO::FETCH_ASSOC);
 
+    $daily_chart_map = [];
+    $can_derive_chart = ($chart_tgl1 === $tgl1 && $chart_tgl2 === $tgl2);
     foreach ($data_mjkn as $row_mjkn) {
         $st_mjkn = $row_mjkn['status'] ?? '';
         if (isset($rekap_status_mjkn[$st_mjkn])) {
             $rekap_status_mjkn[$st_mjkn]++;
         }
+        if ($can_derive_chart) {
+            $tgl_row = $row_mjkn['tanggalperiksa'] ?? '';
+            if ($tgl_row !== '') {
+                if (!isset($daily_chart_map[$tgl_row])) {
+                    $daily_chart_map[$tgl_row] = ['daftar' => 0, 'checkin' => 0, 'belum' => 0, 'batal' => 0];
+                }
+                $daily_chart_map[$tgl_row]['daftar']++;
+                if ($st_mjkn === 'Checkin') $daily_chart_map[$tgl_row]['checkin']++;
+                elseif ($st_mjkn === 'Belum') $daily_chart_map[$tgl_row]['belum']++;
+                elseif ($st_mjkn === 'Batal') $daily_chart_map[$tgl_row]['batal']++;
+            }
+        }
     }
 
-    // Query Grafik Trend Harian Pendaftaran Mobile JKN
-    $chart_mjkn_data    = fetchMjknChartData($pdo, $chart_tgl1, $chart_tgl2, $kd_poli, $kd_dokter);
-    $mjkn_chart_labels  = $chart_mjkn_data['labels'];
-    $mjkn_chart_daftar  = $chart_mjkn_data['daftar'];
-    $mjkn_chart_checkin = $chart_mjkn_data['checkin'];
-    $mjkn_chart_belum   = $chart_mjkn_data['belum'];
-    $mjkn_chart_batal   = $chart_mjkn_data['batal'];
-    $mjkn_chart_totals  = $chart_mjkn_data['totals'];
+    // Query Grafik Trend Harian Pendaftaran Mobile JKN (reuse $data_mjkn bila periode sama)
+    if ($can_derive_chart) {
+        ksort($daily_chart_map);
+        foreach ($daily_chart_map as $tgl_row => $cnt) {
+            $mjkn_chart_labels[]  = date('d/m', strtotime($tgl_row));
+            $mjkn_chart_daftar[]  = $cnt['daftar'];
+            $mjkn_chart_checkin[] = $cnt['checkin'];
+            $mjkn_chart_belum[]   = $cnt['belum'];
+            $mjkn_chart_batal[]   = $cnt['batal'];
+            $mjkn_chart_totals['daftar']  += $cnt['daftar'];
+            $mjkn_chart_totals['checkin'] += $cnt['checkin'];
+            $mjkn_chart_totals['belum']   += $cnt['belum'];
+            $mjkn_chart_totals['batal']   += $cnt['batal'];
+        }
+    } else {
+        $chart_mjkn_data    = fetchMjknChartData($pdo, $chart_tgl1, $chart_tgl2, $kd_poli, $kd_dokter);
+        $mjkn_chart_labels  = $chart_mjkn_data['labels'];
+        $mjkn_chart_daftar  = $chart_mjkn_data['daftar'];
+        $mjkn_chart_checkin = $chart_mjkn_data['checkin'];
+        $mjkn_chart_belum   = $chart_mjkn_data['belum'];
+        $mjkn_chart_batal   = $chart_mjkn_data['batal'];
+        $mjkn_chart_totals  = $chart_mjkn_data['totals'];
+    }
 } catch (Exception $e) {
     $error_msg = $e->getMessage();
 }
@@ -431,7 +503,7 @@ try {
 <html lang="id">
 <head>
     <meta charset="UTF-8">
-    <title>Sensus Harian Ralan - RS Kartika Husada</title>
+    <title>Sensus Harian Ralan - <?= htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') ?></title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
     <link href="https://cdn.datatables.net/1.13.6/css/dataTables.bootstrap5.min.css" rel="stylesheet">
     <link href="https://cdn.datatables.net/buttons/2.4.1/css/buttons.bootstrap5.min.css" rel="stylesheet">
@@ -461,13 +533,14 @@ try {
 <body>
 
 <div class="container-fluid py-4">
+    <?= rme_back_to_dashboard_bar() ?>
     <?php if (isset($error_msg)): ?>
         <div class="alert alert-danger"><?= htmlspecialchars($error_msg) ?></div>
     <?php endif; ?>
 
     <div class="card shadow-sm mb-4">
         <div class="header-title text-center">
-            <h5 class="mb-0 fw-bold">RS KARTIKA HUSADA JATIASIH</h5>
+            <h5 class="mb-0 fw-bold"><?= htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') ?></h5>
             <h5 class="mb-0 fw-bold">DATA KUNJUNGAN HARIAN PASIEN RAWAT JALAN</h5>
             <small class="fw-medium">Periode: <?= htmlspecialchars(date('d-m-Y', strtotime($tgl1))) ?> s/d <?= htmlspecialchars(date('d-m-Y', strtotime($tgl2))) ?></small>
         </div>
@@ -892,7 +965,7 @@ $(document).ready(function() {
                 text: 'Export ke Excel',
                 className: 'btn btn-kh-oranye btn-sm fw-bold',
                 title: 'DATA SENSUS HARIAN PASIEN RAWAT JALAN',
-                messageTop: 'RS KARTIKA HUSADA JATIASIH\nPeriode: <?= htmlspecialchars(date("d-m-Y", strtotime($tgl1))) ?> s/d <?= htmlspecialchars(date("d-m-Y", strtotime($tgl2))) ?>\n',
+                messageTop: <?= json_encode($nama_instansi . "\nPeriode: " . date("d-m-Y", strtotime($tgl1)) . " s/d " . date("d-m-Y", strtotime($tgl2)) . "\n") ?>,
                 messageBottom: '\n by: PT Vidi Medika Konsultan IT (Smart IT for Health)',
                 filename: 'Sensus_Harian_Ralan_<?= htmlspecialchars($tgl1) ?>_sd_<?= htmlspecialchars($tgl2) ?>',
                 exportOptions: { 
@@ -1054,7 +1127,7 @@ $(document).ready(function() {
                 text: 'Export Excel',
                 className: 'btn btn-kh-oranye btn-sm fw-bold py-0 px-2',
                 title: 'REFERENSI PENDAFTARAN MOBILE JKN',
-                messageTop: 'RS KARTIKA HUSADA JATIASIH\nPeriode: <?= htmlspecialchars(date("d-m-Y", strtotime($tgl1))) ?> s/d <?= htmlspecialchars(date("d-m-Y", strtotime($tgl2))) ?>\n',
+                messageTop: <?= json_encode($nama_instansi . "\nPeriode: " . date("d-m-Y", strtotime($tgl1)) . " s/d " . date("d-m-Y", strtotime($tgl2)) . "\n") ?>,
                 filename: 'Referensi_MJKN_<?= htmlspecialchars($tgl1) ?>_sd_<?= htmlspecialchars($tgl2) ?>',
                 exportOptions: {
                     columns: ':visible',

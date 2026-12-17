@@ -1,3 +1,5 @@
+Options -Indexes
+DirectoryIndex index.php index.html
 RewriteEngine On
 
 # Jika URL /rekap_data dipanggil, arahkan ke rekap_data_pasien.php

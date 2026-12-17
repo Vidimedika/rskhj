@@ -3,7 +3,7 @@
    Update: Jan 2026
    Developer: Vidi Medika Konsultan IT
 */
-session_start();
+require_once __DIR__ . '/auth.php';
 
 /* ================= KONEKSI DATABASE ================= */
 $host = "192.168.10.29";
@@ -49,33 +49,28 @@ if ($status_pasien != "") { $where .= " AND r.status_lanjut=?"; $params[] = $sta
 
 $sql = "
 SELECT 
-    r.no_rawat, r.no_rkm_medis, p.nm_pasien, d.nm_dokter, po.nm_poli, pj.png_jawab,
-    r.status_lanjut, r.jam_reg, r.tgl_registrasi, s.no_sep, 
-    MAX(pmi.diagnosis) as diagnosa,
-    COUNT(DISTINCT pmi.no_rawat) as ada_igd,
-    COUNT(DISTINCT dti.no_rawat) as ada_triase,
-    COUNT(DISTINCT rp.no_rawat) as ada_resume,
-    COUNT(DISTINCT pl.no_rawat) as ada_lab,
-    COUNT(DISTINCT prad.no_rawat) as ada_rad,
-    COUNT(DISTINCT bdp.no_rawat) as ada_berkas,
-    COUNT(DISTINCT pran.no_rawat) as ada_spr
+    r.no_rawat, r.no_rkm_medis, p.nm_pasien, d.kd_dokter, d.nm_dokter, po.nm_poli, pj.png_jawab,
+    r.status_lanjut, r.jam_reg, r.tgl_registrasi,
+    (SELECT MAX(s.no_sep) FROM bridging_sep s WHERE s.no_rawat = r.no_rawat) AS no_sep,
+    pmi.diagnosis AS diagnosa,
+    IF(pmi.no_rawat IS NOT NULL, 1, 0) AS ada_igd,
+    IF(dti.no_rawat IS NOT NULL, 1, 0) AS ada_triase,
+    IF(rp.no_rawat IS NOT NULL, 1, 0) AS ada_resume,
+    EXISTS(SELECT 1 FROM periksa_lab pl WHERE pl.no_rawat = r.no_rawat) AS ada_lab,
+    EXISTS(SELECT 1 FROM periksa_radiologi prad WHERE prad.no_rawat = r.no_rawat) AS ada_rad,
+    EXISTS(SELECT 1 FROM berkas_digital_perawatan bdp WHERE bdp.no_rawat = r.no_rawat) AS ada_berkas,
+    EXISTS(SELECT 1 FROM permintaan_ranap pran WHERE pran.no_rawat = r.no_rawat) AS ada_spr
 FROM reg_periksa r
 JOIN pasien p ON r.no_rkm_medis=p.no_rkm_medis
 JOIN dokter d ON r.kd_dokter=d.kd_dokter
 JOIN poliklinik po ON r.kd_poli=po.kd_poli
 JOIN penjab pj ON r.kd_pj=pj.kd_pj
-LEFT JOIN bridging_sep s ON r.no_rawat=s.no_rawat
 LEFT JOIN penilaian_medis_igd pmi ON r.no_rawat=pmi.no_rawat
 LEFT JOIN data_triase_igd dti ON r.no_rawat=dti.no_rawat
 LEFT JOIN resume_pasien rp ON r.no_rawat=rp.no_rawat
-LEFT JOIN periksa_lab pl ON r.no_rawat=pl.no_rawat
-LEFT JOIN periksa_radiologi prad ON r.no_rawat=prad.no_rawat
-LEFT JOIN berkas_digital_perawatan bdp ON r.no_rawat=bdp.no_rawat
-LEFT JOIN permintaan_ranap pran ON r.no_rawat=pran.no_rawat
 WHERE r.tgl_registrasi BETWEEN ? AND ?
     AND r.stts <> 'Batal' 
     $where 
-GROUP BY r.no_rawat
 ORDER BY r.tgl_registrasi DESC, r.jam_reg DESC"; 
 
 $stmt = $conn->prepare($sql);
@@ -168,7 +163,7 @@ $display_rows = $isExport ? $all_rows : array_slice($all_rows, $offset, $limit);
     <?php if (!$isExport): ?>
     <meta http-equiv="refresh" content="60"> 
     <?php endif; ?>
-    <title>Monitoring IGD - RS KARTIKA HUSADA JATIASIH</title>
+    <title>Monitoring IGD - <?= htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') ?></title>
     <style>
         :root {
             --hijau-rs: #0a7c3b;
@@ -234,7 +229,8 @@ $display_rows = $isExport ? $all_rows : array_slice($all_rows, $offset, $limit);
 <body>
 
 <?php if (!$isExport): ?>
-<h2>RS KARTIKA HUSADA JATIASIH</h2>
+<?= rme_back_to_dashboard_bar() ?>
+<h2><?= htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') ?></h2>
 <h2 style="font-size:14px; margin-bottom:15px;">Monitoring Kunjungan IGD</h2>
 
 <form method="get" class="filter-box">
@@ -265,7 +261,7 @@ $display_rows = $isExport ? $all_rows : array_slice($all_rows, $offset, $limit);
     <a href="?" class="btn-reset">Reset</a>
 </form>
 <?php else: ?>
-    <center><h3>LAPORAN MONITORING IGD RS KARTIKA HUSADA JATIASIH<br>Periode: <?=$tgl_awal?> s/d <?=$tgl_akhir?></h3></center>
+    <center><h3>LAPORAN MONITORING IGD <?= htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') ?><br>Periode: <?=$tgl_awal?> s/d <?=$tgl_akhir?></h3></center>
 <?php endif; ?>
 
 <div class="scroll">

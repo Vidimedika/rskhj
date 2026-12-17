@@ -1,4 +1,6 @@
 <?php
+require_once __DIR__ . '/auth.php';
+
 /* RS ASSALAM - Dashboard Monitoring Berkas Klaim (Optimized + Smart Export)
    Update: Jan 2026
    Developer: Vidi Medika Konsultan IT
@@ -60,6 +62,10 @@ if ($keyword) {
 $where_sql = implode(" AND ", $where);
 
 // TAHAP 1: Query ringan untuk mengambil daftar no_rawat unik per pasien (tanggal terbaru) & hitung total halaman
+$ki_col_tgl = ($berdasarkan == 'pulang') ? 'tgl_keluar' : 'tgl_masuk';
+$params_list = array_merge([$tgl_awal, $tgl_akhir], $params);
+$types_list  = "ss" . $types;
+
 $sql_list = "SELECT r.no_rawat, r.no_rkm_medis
              FROM reg_periksa r
              INNER JOIN pasien p ON r.no_rkm_medis = p.no_rkm_medis
@@ -70,17 +76,17 @@ $sql_list = "SELECT r.no_rawat, r.no_rkm_medis
                      SUBSTRING_INDEX(GROUP_CONCAT(k_in.jam_masuk ORDER BY k_in.tgl_masuk ASC, k_in.jam_masuk ASC SEPARATOR '|||'), '|||', 1) as jam_masuk,
                      SUBSTRING_INDEX(GROUP_CONCAT(k_in.tgl_keluar ORDER BY (k_in.stts_pulang = 'Pindah Kamar') ASC, k_in.tgl_masuk DESC, k_in.jam_masuk DESC SEPARATOR '|||'), '|||', 1) as tgl_keluar
                  FROM kamar_inap k_in
-                 WHERE IFNULL(k_in.diagnosa_awal, '') NOT LIKE '%batal%'
+                 WHERE k_in.no_rawat IN (SELECT DISTINCT no_rawat FROM kamar_inap WHERE {$ki_col_tgl} BETWEEN ? AND ?)
+                   AND IFNULL(k_in.diagnosa_awal, '') NOT LIKE '%batal%'
                    AND IFNULL(k_in.diagnosa_akhir, '') NOT LIKE '%batal%'
                  GROUP BY k_in.no_rawat
                  HAVING NOT (SUM(k_in.stts_pulang <> 'Pindah Kamar') = 0 AND SUM(k_in.lama) = 0 AND SUM(k_in.ttl_biaya) = 0)
              ) ki ON r.no_rawat = ki.no_rawat
              WHERE $where_sql
-             GROUP BY r.no_rawat
              ORDER BY ki.tgl_masuk DESC, ki.jam_masuk DESC";
 
 $stmt_list = $conn->prepare($sql_list);
-if (!empty($params)) $stmt_list->bind_param($types, ...$params);
+if (!empty($params_list)) $stmt_list->bind_param($types_list, ...$params_list);
 $stmt_list->execute();
 $res_list = $stmt_list->get_result();
 
@@ -196,7 +202,7 @@ function render_status_td($val, $isExcel = false) {
 <html lang="id">
 <head>
     <meta charset="UTF-8">
-    <title>Monitoring Berkas Klaim - RS KARTIKA HUSADA JATIASIH</title>
+    <title>Monitoring Berkas Klaim - <?= htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') ?></title>
     <?php if($action != 'excel'): ?>
     <style>
         body { font-family: 'Segoe UI', sans-serif; background: #f4f6f9; margin: 0; padding: 20px; font-size: 10px; }
@@ -219,7 +225,8 @@ function render_status_td($val, $isExcel = false) {
 
 <div class="container">
     <?php if($action != 'excel'): ?>
-    <h2>RS KARTIKA HUSADA JATIASIH</h2>
+    <?= rme_back_to_dashboard_bar() ?>
+    <h2><?= htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') ?></h2>
     <h2>DASHBOARD MONITORING BERKAS KLAIM BPJS RAWAT INAP</h2>
 
     <div class="filter">

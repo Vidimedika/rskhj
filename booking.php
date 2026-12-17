@@ -1,4 +1,6 @@
 <?php
+require_once __DIR__ . '/auth.php';
+
 /**
  * -----------------------------------------------------------------------------
  * DASHBOARD MONITORING BOOKING REGISTRASI & INTEGRASI SAUNG WA API
@@ -6,16 +8,9 @@
  * -----------------------------------------------------------------------------
  */
 
-// 1. KONEKSI DATABASE (PDO)
-$host = "192.168.10.29";
-$db   = "rskhj";
-$user = "root";
-$pass = "1nternet";
-
+// 1. KONEKSI DATABASE (Reuse PDO dari auth/database.php)
 try {
-    $conn = new PDO("mysql:host=$host;dbname=$db;charset=utf8mb4", $user, $pass);
-    $conn->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-    $conn->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+    $conn = rme_database();
 } catch (PDOException $e) {
     die("<div style='padding:20px; color:red; font-family:sans-serif;'><h3>Koneksi Database Gagal:</h3> " . htmlspecialchars($e->getMessage()) . "</div>");
 }
@@ -121,109 +116,10 @@ try {
 }
 
 if (empty($template_wa_db)) {
-    $template_wa_db = "Assalamualaikum Bapak/Ibu,\n\nBagaimana kabarnya hari ini?\nSemoga Bapak/Ibu selalu dalam keadaan sehat dan dalam lindungan Allah SWT.\n\nKami informasikan kembali jadwal kontrol Anda di RS Kartika Husada Jatiasih sebagai berikut:\n\n🧑‍🦼 Nama: {name}\n📑 No. RM: {norm}\n📅 Tgl Kontrol: {tanggal}\n👨‍⚕️ Dokter: {dokter}\n🏥 Poliklinik: {poli}\n\nMohon konfirmasi kehadiran Anda dengan membalas pesan ini:\n👉 *AKAN KONTROL*\n\n--- *INFO PENDAFTARAN* ---\n1️⃣ *Asuransi/Umum*\nKirimkan foto surat kontrol melalui WhatsApp ini.\n\n2️⃣ *BPJS Kesehatan*\nWajib mendaftar melalui Aplikasi Mobile JKN pada link berikut:\n👉 https://play.google.com/store/apps/details?id=app.bpjs.mobile&hl=id\n\nTerima kasih atas perhatian dan kepercayaan Anda kepada RS Kartika Husada Jatiasih.\n\nWassalamualaikum warahmatullahi wabarakatuh.\n\n*RS Kartika Husada Jatiasih*\n*SEHAT*\n*Sinergi Empati Hangat Amanah Tanggap*";
+    $template_wa_db = "Assalamualaikum Bapak/Ibu,\n\nBagaimana kabarnya hari ini?\nSemoga Bapak/Ibu selalu dalam keadaan sehat dan dalam lindungan Allah SWT.\n\nKami informasikan kembali jadwal kontrol Anda di {$nama_instansi} sebagai berikut:\n\n🧑‍🦼 Nama: {name}\n📑 No. RM: {norm}\n📅 Tgl Kontrol: {tanggal}\n👨‍⚕️ Dokter: {dokter}\n🏥 Poliklinik: {poli}\n\nMohon konfirmasi kehadiran Anda dengan membalas pesan ini:\n👉 *AKAN KONTROL*\n\n--- *INFO PENDAFTARAN* ---\n1️⃣ *Asuransi/Umum*\nKirimkan foto surat kontrol melalui WhatsApp ini.\n\n2️⃣ *BPJS Kesehatan*\nWajib mendaftar melalui Aplikasi Mobile JKN pada link berikut:\n👉 https://play.google.com/store/apps/details?id=app.bpjs.mobile&hl=id\n\nTerima kasih atas perhatian dan kepercayaan Anda kepada {$nama_instansi}.\n\nWassalamualaikum warahmatullahi wabarakatuh.\n\n*{$nama_instansi}*\n*SEHAT*\n*Sinergi Empati Hangat Amanah Tanggap*";
 }
 
-// 4. LOGIKA FILTER DASHBOARD
-$tgl_booking_awal  = $_GET['tgl_booking_awal'] ?? date('Y-m-01');
-$tgl_booking_akhir = $_GET['tgl_booking_akhir'] ?? date('Y-m-d');
-$tgl_periksa_awal  = $_GET['tgl_periksa_awal'] ?? '';
-$tgl_periksa_akhir = $_GET['tgl_periksa_akhir'] ?? '';
-$filter_asal       = $_GET['filter_asal'] ?? ''; 
-$filter_hadir      = $_GET['filter_hadir'] ?? ''; 
-
-$conditions = [];
-$params = [];
-$conditions[] = "NOT EXISTS (
-    SELECT 1 FROM reg_periksa rp_batal
-    WHERE rp_batal.no_rkm_medis = b.no_rkm_medis
-      AND rp_batal.tgl_registrasi = COALESCE(b.tanggal_periksa, sk_sub.tgl_rencana_max, b.tanggal_booking)
-      AND rp_batal.stts = 'Batal'
-)";
-
-if (!empty($tgl_booking_awal) && !empty($tgl_booking_akhir)) {
-    $conditions[] = "b.tanggal_booking BETWEEN ? AND ?";
-    $params[] = $tgl_booking_awal;
-    $params[] = $tgl_booking_akhir;
-}
-
-if (!empty($tgl_periksa_awal) && !empty($tgl_periksa_akhir)) {
-    $conditions[] = "COALESCE(b.tanggal_periksa, sk_sub.tgl_rencana_max) BETWEEN ? AND ?";
-    $params[] = $tgl_periksa_awal;
-    $params[] = $tgl_periksa_akhir;
-}
-
-$having = [];
-if ($filter_hadir === 'hadir') {
-    $having[] = "hadir IS NOT NULL";
-} elseif ($filter_hadir === 'tidak') {
-    $having[] = "hadir IS NULL";
-}
-
-if ($filter_asal === 'rajal') {
-    $having[] = "cek_rajal > 0";
-} elseif ($filter_asal === 'ranap') {
-    $having[] = "cek_rajal = 0";
-}
-
-$where_sql  = count($conditions) > 0 ? " WHERE " . implode(" AND ", $conditions) : "";
-$having_sql = count($having) > 0 ? " HAVING " . implode(" AND ", $having) : "";
-
-// 5. QUERY UTAMA FIX RELASI SURAT KONTROL BPJS
-$sql = "SELECT 
-            b.tanggal_booking,
-            b.jam_booking,
-            b.no_rkm_medis,
-            b.kd_dokter,
-            b.kd_poli,
-            b.kd_pj,
-            COALESCE(b.tanggal_periksa, sk_sub.tgl_rencana_max) AS tgl_periksa_utama,
-            p.nm_pasien, 
-            COALESCE(p.no_tlp, '') AS no_tlp, 
-            d.nm_dokter, 
-            pl.nm_poli, 
-            pj.png_jawab, 
-            rp.no_rkm_medis AS hadir,
-            (SELECT COUNT(*) FROM reg_periksa WHERE no_rkm_medis = b.no_rkm_medis AND tgl_registrasi = b.tanggal_booking) AS cek_rajal
-        FROM booking_registrasi b
-        INNER JOIN pasien p ON b.no_rkm_medis = p.no_rkm_medis 
-        LEFT JOIN (
-            SELECT 
-                sep.nomr, 
-                MAX(sk.tgl_rencana) AS tgl_rencana_max
-            FROM bridging_surat_kontrol_bpjs sk
-            INNER JOIN bridging_sep sep ON sk.no_sep = sep.no_sep
-            GROUP BY sep.nomr
-        ) sk_sub ON b.no_rkm_medis = sk_sub.nomr
-        INNER JOIN dokter d ON b.kd_dokter = d.kd_dokter 
-        INNER JOIN poliklinik pl ON b.kd_poli = pl.kd_poli
-        INNER JOIN penjab pj ON b.kd_pj = pj.kd_pj
-        LEFT JOIN reg_periksa rp ON b.no_rkm_medis = rp.no_rkm_medis 
-            AND COALESCE(b.tanggal_periksa, sk_sub.tgl_rencana_max) = rp.tgl_registrasi
-        $where_sql
-        GROUP BY 
-            b.no_rkm_medis, 
-            b.tanggal_booking, 
-            b.jam_booking, 
-            b.kd_dokter, 
-            b.kd_poli,
-            b.kd_pj,
-            b.tanggal_periksa,
-            sk_sub.tgl_rencana_max,
-            p.nm_pasien,
-            p.no_tlp,
-            d.nm_dokter,
-            pl.nm_poli,
-            pj.png_jawab,
-            rp.no_rkm_medis
-        $having_sql
-        ORDER BY b.tanggal_booking DESC, b.jam_booking DESC";
-
-$stmt = $conn->prepare($sql);
-$stmt->execute($params);
-$rows = $stmt->fetchAll();
-
-// 6. ENDPOINT AJAX BROADCAST VIA JS QUEUE
+// 4. ENDPOINT AJAX BROADCAST VIA JS QUEUE (tangani sebelum query utama)
 if (isset($_GET['action']) && $_GET['action'] === 'ajax_send_wa') {
     header('Content-Type: application/json');
     $norm_target = $_GET['no_rkm_medis'] ?? '';
@@ -253,6 +149,131 @@ if (isset($_GET['action']) && $_GET['action'] === 'ajax_send_wa') {
 
     echo json_encode(['status' => false, 'message' => 'Data pasien tidak ditemukan']);
     exit;
+}
+
+// 5. LOGIKA FILTER DASHBOARD
+$tgl_booking_awal  = $_GET['tgl_booking_awal'] ?? date('Y-m-01');
+$tgl_booking_akhir = $_GET['tgl_booking_akhir'] ?? date('Y-m-d');
+$tgl_periksa_awal  = $_GET['tgl_periksa_awal'] ?? '';
+$tgl_periksa_akhir = $_GET['tgl_periksa_akhir'] ?? '';
+$filter_asal       = $_GET['filter_asal'] ?? ''; 
+$filter_hadir      = $_GET['filter_hadir'] ?? ''; 
+
+// 6. QUERY UTAMA OPTIMIZED (tanpa full-table GROUP BY bridging_sep/skdp & correlated reg_periksa)
+$conditions = [];
+$params = [];
+if (!empty($tgl_booking_awal) && !empty($tgl_booking_akhir)) {
+    $conditions[] = "b.tanggal_booking BETWEEN ? AND ?";
+    $params[] = $tgl_booking_awal;
+    $params[] = $tgl_booking_akhir;
+}
+$where_sql = count($conditions) > 0 ? " WHERE " . implode(" AND ", $conditions) : "";
+
+$sql = "SELECT
+            b.tanggal_booking,
+            b.jam_booking,
+            b.no_rkm_medis,
+            b.kd_dokter,
+            b.kd_poli,
+            b.kd_pj,
+            b.tanggal_periksa,
+            p.nm_pasien,
+            COALESCE(p.no_tlp, '') AS no_tlp,
+            d.nm_dokter,
+            pl.nm_poli,
+            pj.png_jawab
+        FROM booking_registrasi b
+        INNER JOIN pasien p ON b.no_rkm_medis = p.no_rkm_medis
+        INNER JOIN dokter d ON b.kd_dokter = d.kd_dokter
+        INNER JOIN poliklinik pl ON b.kd_poli = pl.kd_poli
+        INNER JOIN penjab pj ON b.kd_pj = pj.kd_pj
+        $where_sql
+        ORDER BY b.tanggal_booking DESC, b.jam_booking DESC";
+
+$stmt = $conn->prepare($sql);
+$stmt->execute($params);
+$raw_bookings = $stmt->fetchAll();
+
+$rows = [];
+if (!empty($raw_bookings)) {
+    $all_rms = array_values(array_unique(array_column($raw_bookings, 'no_rkm_medis')));
+    $need_sk_rms = [];
+    foreach ($raw_bookings as $rb) {
+        if (empty($rb['tanggal_periksa'])) {
+            $need_sk_rms[$rb['no_rkm_medis']] = true;
+        }
+    }
+
+    // Batch lookup tgl_rencana_max hanya untuk RM yang tanggal_periksa-nya kosong
+    $sk_max_map = [];
+    if (!empty($need_sk_rms)) {
+        foreach (array_chunk(array_keys($need_sk_rms), 500) as $chunk) {
+            $in = implode(',', array_fill(0, count($chunk), '?'));
+            $st_sk = $conn->prepare("SELECT sep.nomr, MAX(sk.tgl_rencana) AS tgl_rencana_max
+                                     FROM bridging_sep sep
+                                     INNER JOIN bridging_surat_kontrol_bpjs sk ON sk.no_sep = sep.no_sep
+                                     WHERE sep.nomr IN ($in)
+                                     GROUP BY sep.nomr");
+            $st_sk->execute($chunk);
+            while ($skr = $st_sk->fetch()) {
+                $sk_max_map[$skr['nomr']] = $skr['tgl_rencana_max'];
+            }
+        }
+    }
+
+    // Batch lookup reg_periksa untuk semua RM kandidat (pakai INDEX(no_rkm_medis))
+    $reg_batal_set = [];
+    $reg_hadir_set = [];
+    $reg_count_map = [];
+    foreach (array_chunk($all_rms, 500) as $chunk) {
+        $in = implode(',', array_fill(0, count($chunk), '?'));
+        $st_rp = $conn->prepare("SELECT no_rkm_medis, tgl_registrasi, stts
+                                 FROM reg_periksa
+                                 WHERE no_rkm_medis IN ($in)");
+        $st_rp->execute($chunk);
+        while ($rpr = $st_rp->fetch()) {
+            $k = $rpr['no_rkm_medis'] . '|' . $rpr['tgl_registrasi'];
+            $reg_count_map[$k] = ($reg_count_map[$k] ?? 0) + 1;
+            $reg_hadir_set[$k] = true;
+            if (($rpr['stts'] ?? '') === 'Batal') {
+                $reg_batal_set[$k] = true;
+            }
+        }
+    }
+
+    $seen_group = [];
+    foreach ($raw_bookings as $rb) {
+        $rm = $rb['no_rkm_medis'];
+        $tgl_periksa_utama = !empty($rb['tanggal_periksa']) ? $rb['tanggal_periksa'] : ($sk_max_map[$rm] ?? null);
+        $tgl_cek_batal = !empty($tgl_periksa_utama) ? $tgl_periksa_utama : $rb['tanggal_booking'];
+
+        if (isset($reg_batal_set[$rm . '|' . $tgl_cek_batal])) {
+            continue;
+        }
+
+        if (!empty($tgl_periksa_awal) && !empty($tgl_periksa_akhir)) {
+            if (empty($tgl_periksa_utama) || $tgl_periksa_utama < $tgl_periksa_awal || $tgl_periksa_utama > $tgl_periksa_akhir) {
+                continue;
+            }
+        }
+
+        $is_hadir = !empty($tgl_periksa_utama) && isset($reg_hadir_set[$rm . '|' . $tgl_periksa_utama]);
+        $cek_rajal = $reg_count_map[$rm . '|' . $rb['tanggal_booking']] ?? 0;
+
+        if ($filter_hadir === 'hadir' && !$is_hadir) continue;
+        if ($filter_hadir === 'tidak' && $is_hadir) continue;
+        if ($filter_asal === 'rajal' && $cek_rajal <= 0) continue;
+        if ($filter_asal === 'ranap' && $cek_rajal > 0) continue;
+
+        $dedup_key = $rm . '|' . $rb['tanggal_booking'] . '|' . $rb['jam_booking'] . '|' . $rb['kd_dokter'] . '|' . $rb['kd_poli'] . '|' . $rb['kd_pj'] . '|' . (string)$tgl_periksa_utama;
+        if (isset($seen_group[$dedup_key])) continue;
+        $seen_group[$dedup_key] = true;
+
+        $rb['tgl_periksa_utama'] = $tgl_periksa_utama;
+        $rb['hadir']             = $is_hadir ? $rm : null;
+        $rb['cek_rajal']         = $cek_rajal;
+        $rows[] = $rb;
+    }
 }
 
 // 7. ACTION: KIRIM WA DIRECT VIA HTTP GET
@@ -314,7 +335,7 @@ $jml_tidak = $jml_tampil - $jml_hadir;
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Monitoring Booking Registrasi Pasien</title>
+    <title>Monitoring Booking Registrasi Pasien - <?= htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') ?></title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
         * { box-sizing: border-box; }
@@ -384,6 +405,8 @@ $jml_tidak = $jml_tampil - $jml_hadir;
 <body>
 
 <div class="container">
+    <?= rme_back_to_dashboard_bar() ?>
+    <h2><?= htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') ?></h2>
     <h2>Monitoring Booking Registrasi Pasien</h2>
     <h4>TerIntegrasi dengan SIMRS Khanza</h4>
 

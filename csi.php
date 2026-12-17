@@ -1,4 +1,6 @@
 <?php
+require_once __DIR__ . '/auth.php';
+
 /* RS KARTIKA HUSADA TAMBUN - Dashboard Monitoring & Statistik
    Optimized & Separated Columns Version
    Developer: Vidi Medika | Vidi Medika Konsultan IT
@@ -44,7 +46,7 @@ function getOptions($koneksi, $sql, $field) {
 $opt_dokter = getOptions($koneksi, "SELECT nm_dokter FROM dokter WHERE status='1' ORDER BY nm_dokter", "nm_dokter");
 $opt_poli   = getOptions($koneksi, "SELECT nm_poli FROM poliklinik WHERE status='1' AND TRIM(nm_poli) <> '-' ORDER BY nm_poli", "nm_poli");
 
-/* ================= OPTIMIZED QUERY ================= */
+/* ================= OPTIMIZED QUERY (2-STAGE: CANDIDATE -> BATCH ENRICH) ================= */
 $where = "WHERE r.tgl_registrasi BETWEEN '$tgl_awal' AND '$tgl_akhir'
           AND pj.png_jawab LIKE '%BPJS%'
           AND pj.png_jawab NOT LIKE '%Alkes BPJS%'
@@ -54,45 +56,43 @@ $where = "WHERE r.tgl_registrasi BETWEEN '$tgl_awal' AND '$tgl_akhir'
           AND TRIM(po.nm_poli) <> '-'
           AND po.nm_poli NOT LIKE '%IGD%'
           AND po.nm_poli NOT LIKE '%GAWAT DARURAT%'";
-if($cari)   $where .= " AND (p.nm_pasien LIKE '%$cari%' OR p.no_rkm_medis = '$cari' OR s.no_sep = '$cari')";
-if($dokter) $where .= " AND d.nm_dokter = '$dokter'";
-if($poli)   $where .= " AND po.nm_poli = '$poli'";
+if ($cari) {
+    $where .= " AND (p.nm_pasien LIKE '%$cari%' OR p.no_rkm_medis = '$cari' OR EXISTS (SELECT 1 FROM bridging_sep s WHERE s.no_rawat = r.no_rawat AND s.no_sep = '$cari'))";
+}
+if ($dokter) $where .= " AND d.nm_dokter = '$dokter'";
+if ($poli)   $where .= " AND po.nm_poli = '$poli'";
 
-$sql = "SELECT 
+$sql = "SELECT STRAIGHT_JOIN
             r.tgl_registrasi, r.no_rawat, r.stts, r.stts_daftar,
             p.no_rkm_medis, p.nm_pasien, p.jk,
-            po.nm_poli, d.nm_dokter, pj.png_jawab,
-            s.no_sep, s.nmppkrujukan, s.klsrawat,
-            GROUP_CONCAT(DISTINCT CONCAT(dp.kd_penyakit, ' - ', py.nm_penyakit) SEPARATOR '<br>') as diagnosa
+            po.nm_poli, d.nm_dokter, pj.png_jawab
         FROM reg_periksa r
         INNER JOIN pasien p ON r.no_rkm_medis = p.no_rkm_medis
         INNER JOIN dokter d ON r.kd_dokter = d.kd_dokter
         INNER JOIN poliklinik po ON r.kd_poli = po.kd_poli
         INNER JOIN penjab pj ON r.kd_pj = pj.kd_pj
-        LEFT JOIN bridging_sep s ON r.no_rawat = s.no_rawat
-        LEFT JOIN diagnosa_pasien dp ON r.no_rawat = dp.no_rawat
-        LEFT JOIN penyakit py ON dp.kd_penyakit = py.kd_penyakit
-        $where
-        GROUP BY r.no_rawat
-        ORDER BY RAND()";
+        $where";
 
 $res = mysqli_query($koneksi, $sql);
 $data_tampil = [];
 $pasien_per_hari_poli = [];
 if ($res) {
-    // Acak kandidat terlebih dahulu, lalu ambil bergiliran antar-poli per hari.
     while ($row = mysqli_fetch_assoc($res)) {
         $tanggal = $row['tgl_registrasi'];
         $nama_poli = $row['nm_poli'];
         $pasien_per_hari_poli[$tanggal][$nama_poli][] = $row;
     }
 
-    // Acak responden di dalam tanggal, tetapi tampilkan tanggal dari yang paling awal.
+    // Urutkan tanggal dari yang paling awal, acak kandidat di PHP (jauh lebih cepat dari ORDER BY RAND()).
     ksort($pasien_per_hari_poli, SORT_STRING);
 
     foreach ($pasien_per_hari_poli as $poli_harian) {
-        $jumlah_poli = count($poli_harian);
         $indeks_poli = array_keys($poli_harian);
+        shuffle($indeks_poli);
+        foreach ($indeks_poli as $np) {
+            shuffle($poli_harian[$np]);
+        }
+        $jumlah_poli = count($indeks_poli);
         $urutan_poli = 0;
         $terpilih_hari_ini = 0;
 
@@ -110,6 +110,39 @@ if ($res) {
             $urutan_poli++;
         }
     }
+}
+
+// Batch fetch SEP dan Diagnosa hanya untuk baris terpilih (maks 10/hari)
+if (!empty($data_tampil)) {
+    $rawat_list = array_unique(array_column($data_tampil, 'no_rawat'));
+    $escaped_in = implode(',', array_map(function ($nr) use ($koneksi) {
+        return "'" . mysqli_real_escape_string($koneksi, $nr) . "'";
+    }, $rawat_list));
+
+    $sep_map = [];
+    $res_sep = mysqli_query($koneksi, "SELECT no_rawat, MAX(no_sep) AS no_sep, MAX(nmppkrujukan) AS nmppkrujukan, MAX(klsrawat) AS klsrawat FROM bridging_sep WHERE no_rawat IN ($escaped_in) GROUP BY no_rawat");
+    if ($res_sep) {
+        while ($sr = mysqli_fetch_assoc($res_sep)) {
+            $sep_map[$sr['no_rawat']] = $sr;
+        }
+    }
+
+    $diag_map = [];
+    $res_diag = mysqli_query($koneksi, "SELECT dp.no_rawat, GROUP_CONCAT(DISTINCT CONCAT(dp.kd_penyakit, ' - ', py.nm_penyakit) SEPARATOR '<br>') AS diagnosa FROM diagnosa_pasien dp LEFT JOIN penyakit py ON dp.kd_penyakit = py.kd_penyakit WHERE dp.no_rawat IN ($escaped_in) GROUP BY dp.no_rawat");
+    if ($res_diag) {
+        while ($dr = mysqli_fetch_assoc($res_diag)) {
+            $diag_map[$dr['no_rawat']] = $dr['diagnosa'];
+        }
+    }
+
+    foreach ($data_tampil as &$row_item) {
+        $nr = $row_item['no_rawat'];
+        $row_item['no_sep']       = $sep_map[$nr]['no_sep'] ?? '';
+        $row_item['nmppkrujukan'] = $sep_map[$nr]['nmppkrujukan'] ?? '';
+        $row_item['klsrawat']     = $sep_map[$nr]['klsrawat'] ?? '';
+        $row_item['diagnosa']     = $diag_map[$nr] ?? '';
+    }
+    unset($row_item);
 }
 $total_data = count($data_tampil);
 
@@ -129,7 +162,7 @@ function getBadgeColor($stts) {
 <html lang="id">
 <head>
     <meta charset="UTF-8">
-    <title>Monitoring RSKH Separated Columns</title>
+    <title>Responden Pelayanan Rawat Jalan - <?= htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') ?></title>
     <style>
         :root { --hijau: #00843D; --oren: #FF8300; --bg: #f4f7f6; }
         body { font-family: 'Segoe UI', sans-serif; background: var(--bg); padding: 20px; font-size: 11px; }
@@ -148,8 +181,12 @@ function getBadgeColor($stts) {
 <body>
 
 <div class="card" id="areaLaporan">
+    <?= rme_back_to_dashboard_bar() ?>
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">
-        <h2 style="color: var(--hijau); margin: 0;">RESPONDEN TENTANG PELAYANAN RAWAT JALAN</h2>
+        <div>
+            <div style="color: #555; font-size: 12px; font-weight: bold;"><?= htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') ?></div>
+            <h2 style="color: var(--hijau); margin: 0;">RESPONDEN TENTANG PELAYANAN RAWAT JALAN</h2>
+        </div>
         <div style="background: var(--hijau); color: white; padding: 10px 20px; border-radius: 8px;">
             Total Responden: <strong><?= number_format($total_data) ?></strong>
         </div>
@@ -245,7 +282,7 @@ function exportExcel() {
     var html = '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">' +
         '<head><meta charset="UTF-8"><!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>Data Pasien</x:Name><x:WorksheetOptions><x:DisplayGridlines/></x:WorksheetOptions></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]-->' +
         '<style>table{border-collapse:collapse}th,td{border:1px solid #777;padding:6px}th{background:#00843D;color:#fff;text-align:left}</style></head><body>' +
-        '<h3>RESPONDEN TENTANG PELAYANAN RAWAT JALAN</h3>' +
+        '<h3>' + <?= json_encode($nama_instansi) ?> + ' - RESPONDEN TENTANG PELAYANAN RAWAT JALAN</h3>' +
         '<p>Periode: ' + tanggalAwal + ' s.d. ' + tanggalAkhir + ' | Maksimal 10 pasien per hari</p>' +
         tabel.outerHTML + '</body></html>';
     var blob = new Blob(['\ufeff', html], {

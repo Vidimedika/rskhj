@@ -1,4 +1,6 @@
 <?php
+require_once __DIR__ . '/auth.php';
+
 // Tampilkan dashboard booking non-SKDP melalui halaman ini saat tab dipilih.
 if (($_GET['view'] ?? '') === 'non_skdp') {
     require __DIR__ . '/booking.php';
@@ -16,16 +18,9 @@ if (($_GET['view'] ?? '') === 'monthly') {
  * -----------------------------------------------------------------------------
  */
 
-// 1. KONEKSI DATABASE (PDO)
-$host = "192.168.10.29";
-$db   = "rskhj";
-$user = "root";
-$pass = "1nternet";
-
+// 1. KONEKSI DATABASE (Reuse PDO dari auth/database.php)
 try {
-    $conn = new PDO("mysql:host=$host;dbname=$db;charset=utf8mb4", $user, $pass);
-    $conn->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-    $conn->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+    $conn = rme_database();
 } catch (PDOException $e) {
     die("<div style='padding:20px; color:red; font-family:sans-serif;'><h3>Koneksi Database Gagal:</h3> " . htmlspecialchars($e->getMessage()) . "</div>");
 }
@@ -360,7 +355,7 @@ foreach ($rows as $r) {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Monitoring Surat Kontrol BPJS</title>
+    <title>Monitoring Surat Kontrol BPJS - <?= htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') ?></title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <style>
         * { box-sizing: border-box; }
@@ -429,6 +424,8 @@ foreach ($rows as $r) {
 <body>
 
 <div class="container">
+    <?= rme_back_to_dashboard_bar() ?>
+    <h2><?= htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') ?></h2>
     <h2>Monitoring Surat Kontrol BPJS V-Claim</h2>
     <h4>TerIntegrasi dengan SIMRS Khanza</h4>
 
