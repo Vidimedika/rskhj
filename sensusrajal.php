@@ -1,13 +1,9 @@
 <?php
-// 1. KONFIGURASI KONEKSI
-$db_hostname = "192.168.10.29";
-$db_username = "root";
-$db_password = "1nternet";
-$db_name     = "rskhj";
+require_once __DIR__ . '/auth.php';
 
+// 1. KONFIGURASI KONEKSI (Reuse PDO dari auth/database.php)
 try {
-    $pdo = new PDO("mysql:host=$db_hostname;dbname=$db_name;charset=utf8", $db_username, $db_password);
-    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $pdo = rme_database();
 } catch (PDOException $e) {
     die("Koneksi Gagal: " . $e->getMessage());
 }
@@ -20,45 +16,57 @@ $kd_poli    = $_GET['kd_poli'] ?? 'semua';
 $kd_dokter  = $_GET['kd_dokter'] ?? 'semua';
 $kd_pj      = $_GET['kd_pj'] ?? 'semua';
 
-// Tampilkan hanya Poli, Dokter, dan Cara Bayar yang memiliki kunjungan pada periode.
 $sql_filter_status = '';
 if ($status === 'non_batal') {
     $sql_filter_status = " AND rp.stts <> 'Batal'";
 } elseif ($status === 'batal') {
     $sql_filter_status = " AND rp.stts = 'Batal'";
 }
-$filter_params = ['tgl1' => $tgl1, 'tgl2' => $tgl2];
 
-$stmt_poli = $pdo->prepare("SELECT DISTINCT p.kd_poli, p.nm_poli
-    FROM poliklinik p
-    INNER JOIN reg_periksa rp ON rp.kd_poli = p.kd_poli
-    WHERE rp.tgl_registrasi BETWEEN :tgl1 AND :tgl2{$sql_filter_status}
-    ORDER BY p.nm_poli");
-$stmt_poli->execute($filter_params);
-$list_poli = $stmt_poli->fetchAll(PDO::FETCH_ASSOC);
+$need_separate_filters = ($kd_poli !== 'semua' || $kd_dokter !== 'semua' || $kd_pj !== 'semua');
+$list_poli   = [];
+$list_dokter = [];
+$list_pj     = [];
 
-$stmt_dokter = $pdo->prepare("SELECT DISTINCT d.kd_dokter, d.nm_dokter
-    FROM dokter d
-    INNER JOIN reg_periksa rp ON rp.kd_dokter = d.kd_dokter
-    WHERE rp.tgl_registrasi BETWEEN :tgl1 AND :tgl2{$sql_filter_status}
-    ORDER BY d.nm_dokter");
-$stmt_dokter->execute($filter_params);
-$list_dokter = $stmt_dokter->fetchAll(PDO::FETCH_ASSOC);
+if ($need_separate_filters) {
+    $filter_params = ['tgl1' => $tgl1, 'tgl2' => $tgl2];
+    $stmt_opts = $pdo->prepare("SELECT STRAIGHT_JOIN DISTINCT
+            rp.kd_poli, p.nm_poli,
+            rp.kd_dokter, d.nm_dokter,
+            rp.kd_pj, pj.png_jawab
+        FROM reg_periksa rp
+        INNER JOIN poliklinik p ON rp.kd_poli = p.kd_poli
+        INNER JOIN dokter d ON rp.kd_dokter = d.kd_dokter
+        INNER JOIN penjab pj ON rp.kd_pj = pj.kd_pj
+        WHERE rp.tgl_registrasi BETWEEN :tgl1 AND :tgl2{$sql_filter_status}");
+    $stmt_opts->execute($filter_params);
+    $poli_m = []; $dok_m = []; $pj_m = [];
+    while ($or = $stmt_opts->fetch(PDO::FETCH_ASSOC)) {
+        $poli_m[$or['kd_poli']] = $or['nm_poli'];
+        $dok_m[$or['kd_dokter']] = $or['nm_dokter'];
+        $pj_m[$or['kd_pj']] = $or['png_jawab'];
+    }
+    asort($poli_m, SORT_NATURAL | SORT_FLAG_CASE);
+    asort($dok_m, SORT_NATURAL | SORT_FLAG_CASE);
+    asort($pj_m, SORT_NATURAL | SORT_FLAG_CASE);
+    foreach ($poli_m as $k => $v) $list_poli[] = ['kd_poli' => $k, 'nm_poli' => $v];
+    foreach ($dok_m as $k => $v) $list_dokter[] = ['kd_dokter' => $k, 'nm_dokter' => $v];
+    foreach ($pj_m as $k => $v) $list_pj[] = ['kd_pj' => $k, 'png_jawab' => $v];
+}
 
-$stmt_pj = $pdo->prepare("SELECT DISTINCT pj.kd_pj, pj.png_jawab
-    FROM penjab pj
-    INNER JOIN reg_periksa rp ON rp.kd_pj = pj.kd_pj
-    WHERE rp.tgl_registrasi BETWEEN :tgl1 AND :tgl2{$sql_filter_status}
-    ORDER BY pj.png_jawab");
-$stmt_pj->execute($filter_params);
-$list_pj = $stmt_pj->fetchAll(PDO::FETCH_ASSOC);
-
-// 3. QUERY SQL (OPTIMIZED)
+// 3. QUERY SQL (OPTIMIZED: STRAIGHT_JOIN + batch lookup diagnosa tambahan & tindakan)
+$data = [];
+$rekap_daftar = [];
+$rekap_poli   = [];
+$rekap_lanjut = [];
+$rekap_kasus  = [];
+$rekap_jk     = ['L' => 0, 'P' => 0];
+$total_ralan  = 0;
+$total_ranap  = 0;
 try {
     $params = ['tgl1' => $tgl1, 'tgl2' => $tgl2];
-    
-    // Query Utama dengan Subquery UNION ALL untuk mengambil semua tindakan Dokter, Perawat, dan Dr+Pr
-    $sql = "SELECT 
+
+    $sql = "SELECT STRAIGHT_JOIN
                 reg_periksa.no_rawat, 
                 reg_periksa.no_rkm_medis, 
                 pasien.nm_pasien, 
@@ -66,39 +74,24 @@ try {
                 pasien.jk, 
                 pasien.alamat, 
                 reg_periksa.tgl_registrasi, 
+                reg_periksa.kd_poli,
                 poliklinik.nm_poli, 
+                reg_periksa.kd_dokter,
                 dokter.nm_dokter, 
                 reg_periksa.umurdaftar, 
                 reg_periksa.sttsumur, 
+                reg_periksa.kd_pj,
                 penjab.png_jawab, 
                 bridging_sep.nmppkrujukan AS perujuk,
                 reg_periksa.stts_daftar, 
                 reg_periksa.status_poli,
                 reg_periksa.status_lanjut,
                 reg_periksa.stts,
-                
                 dp_utama.kd_penyakit AS kd_utama,
                 p_utama.nm_penyakit AS nm_utama,
                 dp_utama.status_penyakit AS jenis_kasus,
-                
-                /* Subquery Diagnosa Tambahan (Prioritas > 1) */
-                (SELECT GROUP_CONCAT(CONCAT(dp2.kd_penyakit, ' - ', p2.nm_penyakit) SEPARATOR ' | ') 
-                 FROM diagnosa_pasien dp2 
-                 JOIN penyakit p2 ON dp2.kd_penyakit = p2.kd_penyakit 
-                 WHERE dp2.no_rawat = reg_periksa.no_rawat AND dp2.prioritas > 1) AS diagnosa_tambahan,
-
-                /* Subquery Gabungan Tindakan Dokter, Paramedis, dan Dr+Pr */
-                (SELECT GROUP_CONCAT(DISTINCT jp.nm_perawatan SEPARATOR ' | ')
-                 FROM (
-                     SELECT no_rawat, kd_jenis_prw FROM rawat_jl_dr
-                     UNION ALL
-                     SELECT no_rawat, kd_jenis_prw FROM rawat_jl_pr
-                     UNION ALL
-                     SELECT no_rawat, kd_jenis_prw FROM rawat_jl_drpr
-                 ) tdn
-                 JOIN jns_perawatan jp ON tdn.kd_jenis_prw = jp.kd_jenis_prw
-                 WHERE tdn.no_rawat = reg_periksa.no_rawat) AS list_tindakan
-
+                NULL AS diagnosa_tambahan,
+                NULL AS list_tindakan
             FROM reg_periksa 
             INNER JOIN pasien ON reg_periksa.no_rkm_medis = pasien.no_rkm_medis
             INNER JOIN poliklinik ON reg_periksa.kd_poli = poliklinik.kd_poli
@@ -111,6 +104,8 @@ try {
 
     if ($status == 'non_batal') { 
         $sql .= " AND reg_periksa.stts <> 'Batal'"; 
+    } elseif ($status == 'batal') {
+        $sql .= " AND reg_periksa.stts = 'Batal'";
     }
     if ($kd_poli != 'semua') { 
         $sql .= " AND reg_periksa.kd_poli = :kd_poli"; 
@@ -130,6 +125,63 @@ try {
     $stmt = $pdo->prepare($sql);
     $stmt->execute($params);
     $data = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+    // Batch lookup Diagnosa Tambahan (prioritas > 1) dan Tindakan Medis (dr, pr, drpr)
+    if (!empty($data)) {
+        $all_rawats = array_values(array_unique(array_column($data, 'no_rawat')));
+        $diag_tamb_map = [];
+        $tindakan_map  = [];
+        foreach (array_chunk($all_rawats, 500) as $chunk) {
+            $in = implode(',', array_fill(0, count($chunk), '?'));
+
+            $st_dt = $pdo->prepare("SELECT dp2.no_rawat, GROUP_CONCAT(CONCAT(dp2.kd_penyakit, ' - ', p2.nm_penyakit) SEPARATOR ' | ') AS diagnosa_tambahan
+                                    FROM diagnosa_pasien dp2
+                                    INNER JOIN penyakit p2 ON dp2.kd_penyakit = p2.kd_penyakit
+                                    WHERE dp2.no_rawat IN ($in) AND dp2.prioritas > 1
+                                    GROUP BY dp2.no_rawat");
+            $st_dt->execute($chunk);
+            while ($dr = $st_dt->fetch(PDO::FETCH_ASSOC)) {
+                $diag_tamb_map[$dr['no_rawat']] = $dr['diagnosa_tambahan'];
+            }
+
+            $st_td = $pdo->prepare("SELECT tdn.no_rawat, GROUP_CONCAT(DISTINCT jp.nm_perawatan SEPARATOR ' | ') AS list_tindakan
+                                    FROM (
+                                        SELECT no_rawat, kd_jenis_prw FROM rawat_jl_dr WHERE no_rawat IN ($in)
+                                        UNION ALL
+                                        SELECT no_rawat, kd_jenis_prw FROM rawat_jl_pr WHERE no_rawat IN ($in)
+                                        UNION ALL
+                                        SELECT no_rawat, kd_jenis_prw FROM rawat_jl_drpr WHERE no_rawat IN ($in)
+                                    ) tdn
+                                    INNER JOIN jns_perawatan jp ON tdn.kd_jenis_prw = jp.kd_jenis_prw
+                                    GROUP BY tdn.no_rawat");
+            $st_td->execute(array_merge($chunk, $chunk, $chunk));
+            while ($tr = $st_td->fetch(PDO::FETCH_ASSOC)) {
+                $tindakan_map[$tr['no_rawat']] = $tr['list_tindakan'];
+            }
+        }
+
+        $poli_m = []; $dok_m = []; $pj_m = [];
+        foreach ($data as &$r_ref) {
+            $nr = $r_ref['no_rawat'];
+            $r_ref['diagnosa_tambahan'] = $diag_tamb_map[$nr] ?? null;
+            $r_ref['list_tindakan']     = $tindakan_map[$nr] ?? null;
+            if (!$need_separate_filters) {
+                $poli_m[$r_ref['kd_poli']]  = $r_ref['nm_poli'];
+                $dok_m[$r_ref['kd_dokter']] = $r_ref['nm_dokter'];
+                $pj_m[$r_ref['kd_pj']]      = $r_ref['png_jawab'];
+            }
+        }
+        unset($r_ref);
+
+        if (!$need_separate_filters) {
+            asort($poli_m, SORT_NATURAL | SORT_FLAG_CASE);
+            asort($dok_m, SORT_NATURAL | SORT_FLAG_CASE);
+            asort($pj_m, SORT_NATURAL | SORT_FLAG_CASE);
+            foreach ($poli_m as $k => $v) $list_poli[] = ['kd_poli' => $k, 'nm_poli' => $v];
+            foreach ($dok_m as $k => $v) $list_dokter[] = ['kd_dokter' => $k, 'nm_dokter' => $v];
+            foreach ($pj_m as $k => $v) $list_pj[] = ['kd_pj' => $k, 'png_jawab' => $v];
+        }
+    }
 
     // Inisialisasi Grouping Rekapitulasi
     $rekap_daftar = [];
@@ -175,7 +227,7 @@ try {
 <html lang="id">
 <head>
     <meta charset="UTF-8">
-    <title>Sensus Harian Ralan - RS Kartika Husada</title>
+    <title>Sensus Harian Ralan - <?= htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') ?></title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
     <link href="https://cdn.datatables.net/1.13.6/css/dataTables.bootstrap5.min.css" rel="stylesheet">
     <link href="https://cdn.datatables.net/buttons/2.4.1/css/buttons.bootstrap5.min.css" rel="stylesheet">
@@ -215,13 +267,14 @@ try {
 <body>
 
 <div class="container-fluid py-4">
+    <?= rme_back_to_dashboard_bar() ?>
     <?php if (isset($error_msg)): ?>
         <div class="alert alert-danger"><?= htmlspecialchars($error_msg) ?></div>
     <?php endif; ?>
 
     <div class="card shadow-sm mb-4">
         <div class="header-title text-center">
-            <h5 class="mb-0 fw-bold">RS KARTIKA HUSADA JATIASIH</h5>
+            <h5 class="mb-0 fw-bold"><?= htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') ?></h5>
             <h5 class="mb-0 fw-bold">DATA SENSUS HARIAN PASIEN RAWAT JALAN</h5>
             <small class="fw-medium">Periode: <?= htmlspecialchars(date('d-m-Y', strtotime($tgl1))) ?> s/d <?= htmlspecialchars(date('d-m-Y', strtotime($tgl2))) ?></small>
         </div>
@@ -428,7 +481,7 @@ $(document).ready(function() {
                 text: 'Export ke Excel',
                 className: 'btn btn-kh-oranye btn-sm fw-bold',
                 title: 'DATA SENSUS HARIAN PASIEN RAWAT JALAN',
-                messageTop: 'RS KARTIKA HUSADA JATIASIH\nPeriode: <?= htmlspecialchars(date("d-m-Y", strtotime($tgl1))) ?> s/d <?= htmlspecialchars(date("d-m-Y", strtotime($tgl2))) ?>\n',
+                messageTop: <?= json_encode($nama_instansi . "\nPeriode: " . date("d-m-Y", strtotime($tgl1)) . " s/d " . date("d-m-Y", strtotime($tgl2)) . "\n") ?>,
                 messageBottom: '\n by: PT Vidi Medika Konsultan IT (Smart IT for Health)',
                 filename: 'Sensus_Harian_Ralan_<?= htmlspecialchars($tgl1) ?>_sd_<?= htmlspecialchars($tgl2) ?>',
                 exportOptions: { 

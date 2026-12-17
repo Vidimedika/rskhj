@@ -1,21 +1,16 @@
 <?php
+require_once __DIR__ . '/auth.php';
+
 /**
  * -----------------------------------------------------------------------------
- * DASHBOARD MONITORING BOOKING REGISTRASI
- * RS KARTIKA HUSADA JATIASIH - SMART IT FOR HEALTH
+ * DASHBOARD MONITORING SKDP PASIEN BPJS
+ * SMART IT FOR HEALTH
  * -----------------------------------------------------------------------------
  */
 
-// 1. KONEKSI DATABASE (PDO)
-$host = "192.168.10.29";
-$db   = "rskhj";
-$user = "root";
-$pass = "1nternet";
-
+// 1. KONEKSI DATABASE (Reuse PDO dari auth/database.php)
 try {
-    $conn = new PDO("mysql:host=$host;dbname=$db;charset=utf8mb4", $user, $pass);
-    $conn->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-    $conn->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+    $conn = rme_database();
 } catch (PDOException $e) {
     die("<div style='padding:20px; color:#ef4444; font-family:sans-serif; background:#fef2f2; border:1px solid #fecaca; border-radius:6px;'><h3>Koneksi Database Gagal:</h3> " . htmlspecialchars($e->getMessage()) . "</div>");
 }
@@ -76,13 +71,6 @@ if (!empty($tgl_awal) && !empty($tgl_akhir)) {
     $params[] = $tgl_akhir;
 }
 
-// Filter Tanggal Terbit SKDP
-if (!empty($tgl_terbit_awal) && !empty($tgl_terbit_akhir)) {
-    $conditions[] = "skdp.tgl_surat BETWEEN ? AND ?";
-    $params[] = $tgl_terbit_awal;
-    $params[] = $tgl_terbit_akhir;
-}
-
 if ($status_pasien === 'Rajal') {
     $conditions[] = "rp.status_lanjut = ?";
     $params[] = 'Ralan';
@@ -91,42 +79,16 @@ if ($status_pasien === 'Rajal') {
     $params[] = 'Ranap';
 }
 
-if (!empty($keyword)) {
-    $conditions[] = "(skdp.no_surat LIKE ? OR skdp.no_sep LIKE ? OR rp.no_rawat LIKE ? OR rp.no_rkm_medis LIKE ? OR p.nm_pasien LIKE ? OR d.nm_dokter LIKE ? OR pj.png_jawab LIKE ?)";
-    $wildcard = "%" . $keyword . "%";
-    for ($i = 0; $i < 7; $i++) {
-        $params[] = $wildcard;
-    }
-}
-
-$poli_conditions = $conditions;
-$poli_params = $params;
-
-if (!empty($kd_poli)) {
-    $conditions[] = "rp.kd_poli = ?";
-    $params[] = $kd_poli;
-}
-
 $where_sql = count($conditions) > 0 ? " WHERE " . implode(" AND ", $conditions) : "";
-$where_poli_sql = count($poli_conditions) > 0 ? " WHERE " . implode(" AND ", $poli_conditions) : "";
 
-// 3. QUERY UTAMA KUNJUNGAN BPJS DENGAN OPTIMALISASI SUBQUERY
-$sql = "SELECT 
+// 3. QUERY UTAMA OPTIMIZED (STRAIGHT_JOIN + batch lookup SEP/SKDP & pemeriksaan_ralan, tanpa full-table GROUP BY)
+$sql = "SELECT STRAIGHT_JOIN
             rp.no_rawat,
             rp.tgl_registrasi AS tgl_kunjungan,
             rp.no_rkm_medis,
             p.nm_pasien,
-            COALESCE(
-                CASE
-                    WHEN LOWER(rp.status_lanjut) IN ('ralan', 'rajal', 'rawat jalan') THEN
-                        (SELECT GROUP_CONCAT(DISTINCT NULLIF(TRIM(pr.instruksi), '') SEPARATOR ' | ')
-                         FROM pemeriksaan_ralan pr
-                         WHERE pr.no_rawat = rp.no_rawat)
-                    ELSE NULL
-                END,
-                '-'
-            ) AS keterangan,
             COALESCE(p.no_tlp, '') AS no_tlp,
+            rp.status_lanjut,
             CASE
                 WHEN LOWER(rp.status_lanjut) IN ('ralan', 'rajal', 'rawat jalan') THEN 'Rajal'
                 WHEN LOWER(rp.status_lanjut) IN ('ranap', 'rawat inap') THEN 'Ranap'
@@ -134,19 +96,36 @@ $sql = "SELECT
             END AS status_kunjungan,
             pj.png_jawab AS jenis_bayar,
             d.nm_dokter,
-            pol.nm_poli,
-            COALESCE(skdp.no_sep, '-') AS no_sep,
-            COALESCE(skdp.no_surat, '-') AS no_surat,
-            COALESCE(skdp.tgl_surat, '-') AS tgl_surat,
-            COALESCE(skdp.tgl_rencana, '-') AS tgl_rencana,
-            IF(skdp.no_surat IS NULL, '-', 'Ada') AS status_skdp
+            rp.kd_poli,
+            pol.nm_poli
         FROM reg_periksa rp
         INNER JOIN pasien p ON rp.no_rkm_medis = p.no_rkm_medis
         INNER JOIN penjab pj ON rp.kd_pj = pj.kd_pj
         INNER JOIN dokter d ON rp.kd_dokter = d.kd_dokter
         INNER JOIN poliklinik pol ON rp.kd_poli = pol.kd_poli
-        LEFT JOIN (
-            SELECT
+        $where_sql
+        ORDER BY rp.tgl_registrasi DESC, rp.jam_reg DESC, rp.no_rawat DESC";
+
+$stmt = $conn->prepare($sql);
+$stmt->execute($params);
+$raw_rows = $stmt->fetchAll();
+
+// Batch lookup bridging_sep + bridging_surat_kontrol_bpjs dan pemeriksaan_ralan hanya untuk no_rawat periode ini
+$skdp_map = [];
+$ket_map  = [];
+if (!empty($raw_rows)) {
+    $all_rawats = array_values(array_unique(array_column($raw_rows, 'no_rawat')));
+    $ralan_rawats = [];
+    foreach ($raw_rows as $rr) {
+        if (in_array(strtolower((string)$rr['status_lanjut']), ['ralan', 'rajal', 'rawat jalan'], true)) {
+            $ralan_rawats[] = $rr['no_rawat'];
+        }
+    }
+    $ralan_rawats = array_values(array_unique($ralan_rawats));
+
+    foreach (array_chunk($all_rawats, 500) as $chunk) {
+        $in = implode(',', array_fill(0, count($chunk), '?'));
+        $st_sk = $conn->prepare("SELECT
                 sep.no_rawat,
                 GROUP_CONCAT(DISTINCT sep.no_sep ORDER BY sep.no_sep SEPARATOR ', ') AS no_sep,
                 GROUP_CONCAT(DISTINCT sk.no_surat SEPARATOR ', ') AS no_surat,
@@ -154,39 +133,82 @@ $sql = "SELECT
                 MAX(sk.tgl_rencana) AS tgl_rencana
             FROM bridging_sep sep
             LEFT JOIN bridging_surat_kontrol_bpjs sk ON sk.no_sep = sep.no_sep
-            GROUP BY sep.no_rawat
-        ) skdp ON skdp.no_rawat = rp.no_rawat
-        $where_sql
-        ORDER BY rp.tgl_registrasi DESC, rp.jam_reg DESC, rp.no_rawat DESC";
+            WHERE sep.no_rawat IN ($in)
+            GROUP BY sep.no_rawat");
+        $st_sk->execute($chunk);
+        while ($sr = $st_sk->fetch()) {
+            $skdp_map[$sr['no_rawat']] = $sr;
+        }
+    }
 
-// DROPDOWN FILTER POLIKLINIK
-$sql_list_poli = "SELECT DISTINCT pol.kd_poli, pol.nm_poli
-                  FROM reg_periksa rp
-                  INNER JOIN pasien p ON rp.no_rkm_medis = p.no_rkm_medis
-                  INNER JOIN penjab pj ON rp.kd_pj = pj.kd_pj
-                  INNER JOIN dokter d ON rp.kd_dokter = d.kd_dokter
-                  INNER JOIN poliklinik pol ON rp.kd_poli = pol.kd_poli
-                  LEFT JOIN (
-                      SELECT
-                          sep.no_rawat,
-                          GROUP_CONCAT(DISTINCT sep.no_sep SEPARATOR ', ') AS no_sep,
-                          GROUP_CONCAT(DISTINCT sk.no_surat SEPARATOR ', ') AS no_surat,
-                          MAX(sk.tgl_surat) AS tgl_surat
-                      FROM bridging_sep sep
-                      LEFT JOIN bridging_surat_kontrol_bpjs sk ON sk.no_sep = sep.no_sep
-                      GROUP BY sep.no_rawat
-                  ) skdp ON skdp.no_rawat = rp.no_rawat
-                  $where_poli_sql
-                  ORDER BY pol.nm_poli ASC";
-$stmt_list_poli = $conn->prepare($sql_list_poli);
-$stmt_list_poli->execute($poli_params);
-$list_poli = $stmt_list_poli->fetchAll();
+    foreach (array_chunk($ralan_rawats, 500) as $chunk) {
+        $in = implode(',', array_fill(0, count($chunk), '?'));
+        $st_pr = $conn->prepare("SELECT pr.no_rawat,
+                GROUP_CONCAT(DISTINCT NULLIF(TRIM(pr.instruksi), '') SEPARATOR ' | ') AS keterangan
+            FROM pemeriksaan_ralan pr
+            WHERE pr.no_rawat IN ($in)
+            GROUP BY pr.no_rawat");
+        $st_pr->execute($chunk);
+        while ($pr = $st_pr->fetch()) {
+            if (!empty($pr['keterangan'])) {
+                $ket_map[$pr['no_rawat']] = $pr['keterangan'];
+            }
+        }
+    }
+}
+
+$poli_map = [];
+$rows = [];
+$kw_lower = $keyword !== '' ? strtolower($keyword) : '';
+foreach ($raw_rows as $rr) {
+    $nr = $rr['no_rawat'];
+    $sk = $skdp_map[$nr] ?? null;
+
+    $no_sep      = ($sk && !empty($sk['no_sep'])) ? $sk['no_sep'] : '-';
+    $no_surat    = ($sk && !empty($sk['no_surat'])) ? $sk['no_surat'] : '-';
+    $tgl_surat   = ($sk && !empty($sk['tgl_surat'])) ? $sk['tgl_surat'] : '-';
+    $tgl_rencana = ($sk && !empty($sk['tgl_rencana'])) ? $sk['tgl_rencana'] : '-';
+    $status_skdp = ($sk && !empty($sk['no_surat'])) ? 'Ada' : '-';
+
+    // Filter Tanggal Terbit SKDP
+    if (!empty($tgl_terbit_awal) && !empty($tgl_terbit_akhir)) {
+        if ($tgl_surat === '-' || $tgl_surat < $tgl_terbit_awal || $tgl_surat > $tgl_terbit_akhir) {
+            continue;
+        }
+    }
+
+    // Filter Keyword
+    if ($kw_lower !== '') {
+        $haystack = strtolower($no_surat . ' ' . $no_sep . ' ' . $nr . ' ' . $rr['no_rkm_medis'] . ' ' . $rr['nm_pasien'] . ' ' . $rr['nm_dokter'] . ' ' . $rr['jenis_bayar']);
+        if (strpos($haystack, $kw_lower) === false) {
+            continue;
+        }
+    }
+
+    $poli_map[$rr['kd_poli']] = $rr['nm_poli'];
+
+    if (!empty($kd_poli) && $rr['kd_poli'] !== $kd_poli) {
+        continue;
+    }
+
+    $rr['no_sep']      = $no_sep;
+    $rr['no_surat']    = $no_surat;
+    $rr['tgl_surat']   = $tgl_surat;
+    $rr['tgl_rencana'] = $tgl_rencana;
+    $rr['status_skdp'] = $status_skdp;
+    $rr['keterangan']  = $ket_map[$nr] ?? '-';
+    $rows[] = $rr;
+}
+
+asort($poli_map, SORT_NATURAL | SORT_FLAG_CASE);
+$list_poli = [];
+foreach ($poli_map as $kp => $np) {
+    $list_poli[] = ['kd_poli' => $kp, 'nm_poli' => $np];
+}
 
 // 4. EXPORT EXCEL (.xls)
 if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
-    $stmt_export = $conn->prepare($sql);
-    $stmt_export->execute($params);
-    $rows_export = $stmt_export->fetchAll();
+    $rows_export = $rows;
 
     $filename = "Monitoring_Kunjungan_BPJS_" . date('Ymd_His') . ".xls";
 
@@ -227,11 +249,6 @@ if (isset($_GET['action']) && $_GET['action'] === 'export_excel') {
     exit;
 }
 
-// EKSEKUSI DATA UTAMA
-$stmt = $conn->prepare($sql);
-$stmt->execute($params);
-$rows = $stmt->fetchAll();
-
 $total_kunjungan = count($rows);
 $total_skdp = count(array_filter($rows, static function ($row) {
     return $row['status_skdp'] === 'Ada';
@@ -243,7 +260,7 @@ $total_skdp = count(array_filter($rows, static function ($row) {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Monitoring SKDP Pasien BPJS - RS Kartika Husada Jatiasih</title>
+    <title>Monitoring SKDP Pasien BPJS - <?= htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') ?></title>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
@@ -314,8 +331,9 @@ $total_skdp = count(array_filter($rows, static function ($row) {
 <body>
 
 <div class="container">
+    <?= rme_back_to_dashboard_bar() ?>
     <div class="header-title">
-        <h2>Monitoring SKDP Pasien BPJS RS Kartika Husada Jatiasih</h2>
+        <h2>Monitoring SKDP Pasien BPJS <?= htmlspecialchars($nama_instansi, ENT_QUOTES, 'UTF-8') ?></h2>
         <h4>Terintegrasi dengan SIMRS KHANZA &bull; Smart IT for Health</h4>
     </div>
 
@@ -378,7 +396,7 @@ $total_skdp = count(array_filter($rows, static function ($row) {
             <div class="btn-group">
                 <button type="submit" class="btn btn-submit"><i class="fa-solid fa-filter"></i> Tampilkan</button>
                 <button type="submit" name="action" value="export_excel" class="btn btn-export"><i class="fa-solid fa-file-excel"></i> Export Excel</button>
-                <a href="booking.php" class="btn btn-reset"><i class="fa-solid fa-rotate-left"></i> Reset</a>
+                <a href="?" class="btn btn-reset"><i class="fa-solid fa-rotate-left"></i> Reset</a>
             </div>
         </div>
     </form>

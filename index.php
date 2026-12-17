@@ -77,8 +77,22 @@ $menuItems = [
     [
         'label' => 'Poliklinik',
         'icon'  => 'bi-building-check',
-        'file'  => 'kunjunganpoli.php',
-        'desc'  => 'Kunjungan Harian Poliklinik & Referensi MJKN',
+        'children' => [
+            [
+                'label' => 'Sensus Rajal',
+                'card_title' => 'Sensus Rajal',
+                'icon'  => 'bi-clipboard2-data',
+                'file'  => 'kunjunganpoli.php',
+                'desc'  => 'Data Sensus Harian & Kunjungan Poliklinik',
+            ],
+            [
+                'label' => 'Monitoring SKDP',
+                'card_title' => 'Monitoring SKDP',
+                'icon'  => 'bi-file-earmark-check',
+                'file'  => 'monitoringskdp.php',
+                'desc'  => 'Monitoring SKDP & Kunjungan Pasien BPJS',
+            ],
+        ],
     ],
     [
         'label' => 'IGD',
