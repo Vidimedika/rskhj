@@ -44,7 +44,13 @@ $params = [$tgl_awal, $tgl_akhir];
 $types  = "ss";
 
 if ($dokter != "") { $where .= " AND d.kd_dokter=?"; $params[] = $dokter; $types .= "s"; }
-if ($cara_bayar != "") { $where .= " AND pj.kd_pj=?"; $params[] = $cara_bayar; $types .= "s"; }
+if ($cara_bayar === "BPJS_ALL") {
+    $where .= " AND pj.kd_pj IN ('143','208','380','489','494','495','496','BPJ')";
+} elseif ($cara_bayar != "") {
+    $where .= " AND pj.kd_pj=?";
+    $params[] = $cara_bayar;
+    $types .= "s";
+}
 if ($status_pasien != "") { $where .= " AND r.status_lanjut=?"; $params[] = $status_pasien; $types .= "s"; }
 
 $sql = "
@@ -71,7 +77,7 @@ LEFT JOIN resume_pasien rp ON r.no_rawat=rp.no_rawat
 WHERE r.tgl_registrasi BETWEEN ? AND ?
     AND r.stts <> 'Batal' 
     $where 
-ORDER BY r.tgl_registrasi DESC, r.jam_reg DESC"; 
+ORDER BY r.tgl_registrasi ASC, r.jam_reg ASC"; 
 
 $stmt = $conn->prepare($sql);
 
@@ -154,6 +160,32 @@ if ($page > $total_pages) {
     $offset = ($page - 1) * $limit;
 }
 $display_rows = $isExport ? $all_rows : array_slice($all_rows, $offset, $limit);
+
+// Batch fetch Tindakan dari rawat_jl_dr hanya untuk baris yang ditampilkan
+$tindakan_map = [];
+if (!empty($display_rows)) {
+    $display_rawats = array_values(array_unique(array_column($display_rows, 'no_rawat')));
+    foreach (array_chunk($display_rawats, 500) as $chunk) {
+        $placeholders = implode(',', array_fill(0, count($chunk), '?'));
+        $chunk_types  = str_repeat('s', count($chunk));
+        $sql_tind = "SELECT rjd.no_rawat,
+                            GROUP_CONCAT(DISTINCT jp.nm_perawatan ORDER BY jp.nm_perawatan SEPARATOR ', ') AS tindakan
+                     FROM rawat_jl_dr rjd
+                     INNER JOIN jns_perawatan jp ON jp.kd_jenis_prw = rjd.kd_jenis_prw
+                     WHERE rjd.no_rawat IN ($placeholders)
+                     GROUP BY rjd.no_rawat";
+        $stmt_tind = $conn->prepare($sql_tind);
+        if ($stmt_tind) {
+            $stmt_tind->bind_param($chunk_types, ...$chunk);
+            $stmt_tind->execute();
+            $res_tind = $stmt_tind->get_result();
+            while ($tr = $res_tind->fetch_assoc()) {
+                $tindakan_map[$tr['no_rawat']] = $tr['tindakan'];
+            }
+            $stmt_tind->close();
+        }
+    }
+}
 ?>
 
 <!DOCTYPE html>
@@ -246,6 +278,7 @@ $display_rows = $isExport ? $all_rows : array_slice($all_rows, $offset, $limit);
     Cara Bayar:
     <select name="cara_bayar">
         <option value=""> Semua Cara Bayar </option>
+        <option value="BPJS_ALL" <?= $cara_bayar === 'BPJS_ALL' ? 'selected' : '' ?>>Semua BPJS (Gabungan)</option>
         <?php while($pj = $list_penjab->fetch_assoc()) echo "<option value='{$pj['kd_pj']}' ".($cara_bayar==$pj['kd_pj']?'selected':'').">{$pj['png_jawab']}</option>"; ?>
     </select>
 
@@ -270,7 +303,7 @@ $display_rows = $isExport ? $all_rows : array_slice($all_rows, $offset, $limit);
             <tr>
                 <th>No</th><th>Tanggal</th><th>Jam</th><th>No. Rawat</th><th>No. RM</th>
                 <th>Nama Pasien</th><th>Jenis Bayar</th><th>Status</th><th>Dokter</th>
-                <th>Diagnosa</th>
+                <th>Diagnosa</th><th>Tindakan</th>
                 <?php foreach($komponen as $k=>$v) echo "<th>$k</th>"; ?>
                 <th>%</th><th>Hasil</th>
             </tr>
@@ -285,7 +318,9 @@ $display_rows = $isExport ? $all_rows : array_slice($all_rows, $offset, $limit);
             $siap    = $row['_siap'];
 
             $stts_class = ($row['status_lanjut'] == "Ranap") ? "stts-ranap" : "stts-ralan";
-            $text_diagnosa = !empty(trim($row['diagnosa'] ?? '')) ? htmlspecialchars($row['diagnosa']) : '-';
+            $text_diagnosa = !empty(trim($row['diagnosa'] ?? '')) ? htmlspecialchars($row['diagnosa'], ENT_QUOTES, 'UTF-8') : '-';
+            $raw_tindakan  = trim((string)($tindakan_map[$row['no_rawat']] ?? ''));
+            $text_tindakan = $raw_tindakan !== '' ? htmlspecialchars($raw_tindakan, ENT_QUOTES, 'UTF-8') : '-';
 
             echo "<tr>
                 <td>$no</td>
@@ -297,7 +332,8 @@ $display_rows = $isExport ? $all_rows : array_slice($all_rows, $offset, $limit);
                 <td align='left'>{$row['png_jawab']}</td>
                 <td><span class='".(!$isExport ? $stts_class : "")."'>".strtoupper($row['status_lanjut'])."</span></td>
                 <td align='left'>{$row['nm_dokter']}</td>
-                <td align='left' class='txt-left'>{$text_diagnosa}</td>";
+                <td align='left' class='txt-left'>{$text_diagnosa}</td>
+                <td align='left' class='txt-left'>{$text_tindakan}</td>";
             
             foreach($komponen as $lbl => $key){
                 if($key == "no_sep" && !$is_bpjs) {
@@ -317,12 +353,12 @@ $display_rows = $isExport ? $all_rows : array_slice($all_rows, $offset, $limit);
         </tbody>
         <tfoot>
             <tr class="footer-row">
-                <td colspan="10" align="right">TOTAL BERKAS ADA (LENGKAP):</td>
+                <td colspan="11" align="right">TOTAL BERKAS ADA (LENGKAP):</td>
                 <?php foreach($komponen as $k=>$v) echo "<td>".$hit[$v]."</td>"; ?>
                 <td colspan="2"><?=$grand_siap?> PASIEN SIAP</td>
             </tr>
             <tr class="footer-row">
-                <td colspan="10" align="right">TOTAL BERKAS TIDAK ADA (KURANG):</td>
+                <td colspan="11" align="right">TOTAL BERKAS TIDAK ADA (KURANG):</td>
                 <?php foreach($komponen as $k=>$v) echo "<td>".($total - $hit[$v])."</td>"; ?>
                 <td colspan="2"><?=$grand_belum?> PASIEN KURANG</td>
             </tr>

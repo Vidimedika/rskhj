@@ -116,7 +116,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       <?php endif; ?>
       <h1>Monitoring RME</h1>
       <div class="brand-rs"><?= htmlspecialchars($namaInstansi, ENT_QUOTES, 'UTF-8') ?></div>
-      <p>Masuk menggunakan akun SIMRS Anda</p>
+      <p>Masuk menggunakan akun SIMRS KHANZA Anda</p>
     </header>
     <?php if ($loginError !== ''): ?><p class="error" role="alert"><?= htmlspecialchars($loginError, ENT_QUOTES, 'UTF-8') ?></p><?php endif; ?>
     <form method="post" action="<?= htmlspecialchars(rme_base_url() . '/login.php', ENT_QUOTES, 'UTF-8') ?>" autocomplete="on">
