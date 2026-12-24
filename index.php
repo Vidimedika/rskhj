@@ -92,6 +92,13 @@ $menuItems = [
                 'file'  => 'monitoringskdp.php',
                 'desc'  => 'Monitoring SKDP & Kunjungan Pasien BPJS',
             ],
+            [
+                'label' => 'Indikator Mutu Poli',
+                'card_title' => 'Indikator Mutu Poli',
+                'icon'  => 'bi-stopwatch',
+                'file'  => 'indikator_mutu_poli.php',
+                'desc'  => 'Lama Pelayanan Poli (Registrasi s/d SOAP Dokter < 60 Menit)',
+            ],
         ],
     ],
     [
