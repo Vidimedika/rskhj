@@ -13,16 +13,23 @@ function rskhj_resolve_module(?string $path): ?string
     if (!is_string($path) || trim($path) === '') {
         return null;
     }
-    $clean = ltrim(str_replace('\\', '/', trim($path)), './');
-    if (strpos($clean, '..') !== false) {
+    $raw = trim($path);
+    $query = '';
+    $qPos = strpos($raw, '?');
+    if ($qPos !== false) {
+        $query = substr($raw, $qPos);
+        $raw   = substr($raw, 0, $qPos);
+    }
+    $clean = ltrim(str_replace('\\', '/', $raw), './');
+    if ($clean === '' || strpos($clean, '..') !== false) {
         return null;
     }
     $full = __DIR__ . '/' . $clean;
     if (is_file($full)) {
-        return './' . $clean;
+        return './' . $clean . $query;
     }
     if (is_dir($full) && is_file($full . '/index.php')) {
-        return './' . rtrim($clean, '/') . '/index.php';
+        return './' . rtrim($clean, '/') . '/index.php' . $query;
     }
     return null;
 }
@@ -110,14 +117,14 @@ $menuItems = [
     [
         'label' => 'Ranap Lt2',
         'icon'  => 'bi-hospital',
-        'file'  => 'ranap_lt2.php',
-        'desc'  => 'Monitoring Rawat Inap Lantai 2',
+        'file'  => 'rmeperawat.php?kd_bangsal=lt2',
+        'desc'  => 'Monitoring RME Perawat Rawat Inap Lantai 2',
     ],
     [
         'label' => 'Ranap Lt3 VIP',
         'icon'  => 'bi-hospital',
-        'file'  => 'ranap_lt3_vip.php',
-        'desc'  => 'Monitoring Rawat Inap Lantai 3 & VIP',
+        'file'  => 'rmeperawat.php?kd_bangsal=lt3_vip',
+        'desc'  => 'Monitoring RME Perawat Rawat Inap Lantai 3 VIP',
     ],
     [
         'label' => 'OK',
@@ -134,14 +141,14 @@ $menuItems = [
     [
         'label' => 'ICU',
         'icon'  => 'bi-activity',
-        'file'  => 'icu.php',
-        'desc'  => 'Monitoring Intensive Care Unit (ICU)',
+        'file'  => 'rmeperawat.php?kd_bangsal=icu',
+        'desc'  => 'Monitoring RME Perawat Intensive Care Unit (ICU)',
     ],
     [
         'label' => 'Perina',
         'icon'  => 'bi-heart',
-        'file'  => 'perina.php',
-        'desc'  => 'Monitoring Perinatologi (Perina)',
+        'file'  => 'rmeperawat.php?kd_bangsal=perina',
+        'desc'  => 'Monitoring RME Perawat Perinatologi (Perina)',
     ],
     [
         'label' => 'GIZI',
@@ -184,8 +191,23 @@ $menuItems = [
     [
         'label' => 'RM',
         'icon'  => 'bi-folder-check',
-        'file'  => 'dashboard_resume.php',
-        'desc'  => 'Dashboard Kelengkapan Resume & Rekam Medis',
+        'children' => [
+            [
+                'label' => 'Monitoring Resume',
+                'card_title' => 'RM - Monitoring Resume',
+                'icon'  => 'bi-folder-check',
+                'file'  => 'dashboard_resume.php',
+                'desc'  => 'Dashboard Kelengkapan Resume & Rekam Medis',
+            ],
+            [
+                'label' => 'Sensus Rajal',
+                'card_title' => 'Sensus Rajal',
+                'icon'  => 'bi-clipboard2-data',
+                'file'  => 'kunjunganpoli.php',
+                'desc'  => 'Data Sensus Harian & Kunjungan Poliklinik',
+                'hide_card' => true,
+            ],
+        ],
     ],
     [
         'label' => 'Farmasi',
@@ -208,6 +230,9 @@ foreach ($menuItems as $item) {
     }
     if (!empty($item['children'])) {
         foreach ($item['children'] as $child) {
+            if (!empty($child['hide_card'])) {
+                continue;
+            }
             $moduleCards[] = [
                 'title' => $child['card_title'] ?? ($item['label'] . ' ' . $child['label']),
                 'group' => $item['label'],
