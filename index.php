@@ -73,6 +73,20 @@ $menuItems = [
                 'file'  => 'booking.php',
                 'desc'  => 'Monitoring Booking Registrasi & Surat Kontrol',
             ],
+            [
+                'label' => 'Kunjungan Pasien Rajal',
+                'card_title' => 'Kunjungan Pasien Rajal',
+                'icon'  => 'bi-people',
+                'file'  => 'kunjungan_rajal.php',
+                'desc'  => 'Rekap Kunjungan Rawat Jalan (Pasien Baru & Lama)',
+            ],
+            [
+                'label' => 'Kunjungan Pasien Ranap',
+                'card_title' => 'Kunjungan Pasien Ranap',
+                'icon'  => 'bi-hospital',
+                'file'  => 'kunjungan_ranap.php',
+                'desc'  => 'Rekap Kunjungan Rawat Inap (Pasien Baru & Lama)',
+            ],
         ],
     ],
     [
@@ -682,12 +696,20 @@ foreach ($menuItems as $item) {
     }
 
     .app-sidebar .nav-treeview {
-      padding-left: 6px;
+      padding-left: 4px;
     }
 
     .app-sidebar .nav-treeview .nav-link {
-      padding: 7px 12px 7px 24px !important;
-      font-size: 0.855rem;
+      padding: 7px 10px 7px 16px !important;
+      font-size: 0.82rem;
+      align-items: flex-start;
+    }
+
+    .app-sidebar .nav-treeview .nav-link p {
+      white-space: normal !important;
+      overflow: visible !important;
+      text-overflow: unset !important;
+      line-height: 1.3;
     }
 
     .app-sidebar .nav-header {
