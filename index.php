@@ -226,8 +226,22 @@ $menuItems = [
     [
         'label' => 'Farmasi',
         'icon'  => 'bi-capsule',
-        'file'  => 'farmasi.php',
-        'desc'  => 'Monitoring Stok & Pelayanan Farmasi',
+        'children' => [
+            [
+                'label' => 'Rekap Obat Per Pasien Rajal',
+                'card_title' => 'Rekap Obat Per Pasien Rajal',
+                'icon'  => 'bi-capsule',
+                'file'  => 'rekap_obat_rajal.php',
+                'desc'  => 'Rekap Pemberian Obat Per Pasien Rajal, Dokter Peresep & Asal Poli',
+            ],
+            [
+                'label' => 'Rekap Obat Per Pasien Ranap',
+                'card_title' => 'Rekap Obat Per Pasien Ranap',
+                'icon'  => 'bi-capsule-pill',
+                'file'  => 'rekap_obat_ranap.php',
+                'desc'  => 'Rekap Pemberian Obat Per Pasien Ranap, Dokter Peresep, Asal Poli & Bangsal',
+            ],
+        ],
     ],
     [
         'label' => 'Logistik Umum',

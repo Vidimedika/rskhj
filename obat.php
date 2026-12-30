@@ -1,9 +1,9 @@
 <?php
 // 1. KONEKSI & KONFIGURASI
-$host = "192.168.5.52:3382";
-$user = "clientkhanza";
-$pass = "Client1453";
-$db   = "db-sim";
+$host = "192.168.10.30";
+$user = "root";
+$pass = "1nternet";
+$db   = "rskhj";
 
 $koneksi = mysqli_connect($host, $user, $pass, $db);
 if (!$koneksi) {
