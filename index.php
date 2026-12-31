@@ -92,8 +92,49 @@ $menuItems = [
     [
         'label' => 'Kasir',
         'icon'  => 'bi-cash-coin',
-        'file'  => 'kasir.php',
-        'desc'  => 'Pembayaran, Nota & Rekap Pendapatan',
+        'children' => [
+            [
+                'label' => 'Pendapatan Obat Umum & Asuransi',
+                'card_title' => 'Pendapatan Obat Umum & Asuransi',
+                'icon'  => 'bi-cash-stack',
+                'file'  => 'pendapatan_obat_kasir.php',
+                'desc'  => 'Rekapan Pendapatan Obat Pasien Umum (Tunai / Bank) & Asuransi Per Shift',
+            ],
+            [
+                'label' => 'Surat-Surat',
+                'icon'  => 'bi-envelope-paper',
+                'children' => [
+                    [
+                        'label' => 'Surat Sakit',
+                        'card_title' => 'Surat Sakit',
+                        'icon'  => 'bi-file-earmark-medical',
+                        'file'  => 'surat_kasir.php?jenis=sakit',
+                        'desc'  => 'Monitoring & Cetak Surat Keterangan Sakit Pasien',
+                    ],
+                    [
+                        'label' => 'Surat Sehat',
+                        'card_title' => 'Surat Sehat',
+                        'icon'  => 'bi-file-earmark-check',
+                        'file'  => 'surat_kasir.php?jenis=sehat',
+                        'desc'  => 'Monitoring & Cetak Surat Keterangan Sehat Pasien',
+                    ],
+                    [
+                        'label' => 'Surat Keterangan Dirawat',
+                        'card_title' => 'Surat Keterangan Dirawat',
+                        'icon'  => 'bi-hospital',
+                        'file'  => 'surat_kasir.php?jenis=dirawat',
+                        'desc'  => 'Monitoring & Cetak Surat Keterangan Rawat Inap',
+                    ],
+                    [
+                        'label' => 'SKL',
+                        'card_title' => 'SKL (Surat Keterangan Lahir)',
+                        'icon'  => 'bi-balloon-heart',
+                        'file'  => 'surat_kasir.php?jenis=skl',
+                        'desc'  => 'Monitoring & Cetak Surat Keterangan Lahir (SKL)',
+                    ],
+                ],
+            ],
+        ],
     ],
     [
         'label' => 'Poliklinik',
@@ -285,6 +326,22 @@ foreach ($menuItems as $item) {
     }
     if (!empty($item['children'])) {
         foreach ($item['children'] as $child) {
+            if (!empty($child['children'])) {
+                foreach ($child['children'] as $grand) {
+                    if (!empty($grand['hide_card'])) {
+                        continue;
+                    }
+                    $moduleCards[] = [
+                        'title' => $grand['card_title'] ?? ($child['label'] . ' - ' . $grand['label']),
+                        'group' => $item['label'] . ' / ' . $child['label'],
+                        'icon'  => $grand['icon'] ?? ($child['icon'] ?? $item['icon']),
+                        'file'  => $grand['file'] ?? '',
+                        'url'   => rskhj_resolve_module($grand['file'] ?? null),
+                        'desc'  => $grand['desc'] ?? '',
+                    ];
+                }
+                continue;
+            }
             if (!empty($child['hide_card'])) {
                 continue;
             }
@@ -753,6 +810,11 @@ foreach ($menuItems as $item) {
       line-height: 1.3;
     }
 
+    .app-sidebar .nav-treeview .nav-treeview .nav-link {
+      padding: 6px 10px 6px 26px !important;
+      font-size: 0.79rem;
+    }
+
     .app-sidebar .nav-header {
       font-size: 0.67rem !important;
       letter-spacing: 0.12em;
@@ -877,23 +939,56 @@ foreach ($menuItems as $item) {
                   </a>
                   <ul class="nav nav-treeview">
                     <?php foreach ($item['children'] as $child): ?>
-                      <?php
-                        $childUrl = rskhj_resolve_module($child['file'] ?? null);
-                        $childFeature = $child['card_title'] ?? ($item['label'] . ' ' . $child['label']);
-                      ?>
-                      <li class="nav-item">
-                        <?php if ($childUrl !== null): ?>
-                          <a href="<?= htmlspecialchars($childUrl, ENT_QUOTES, 'UTF-8') ?>" class="nav-link">
-                            <i class="nav-icon bi bi-circle-fill" style="font-size: 0.45rem;"></i>
-                            <p><?= htmlspecialchars($child['label'], ENT_QUOTES, 'UTF-8') ?></p>
+                      <?php if (!empty($child['children'])): ?>
+                        <li class="nav-item">
+                          <a href="#" class="nav-link">
+                            <i class="nav-icon bi <?= htmlspecialchars($child['icon'] ?? 'bi-folder', ENT_QUOTES, 'UTF-8') ?>" style="font-size: 0.85rem;"></i>
+                            <p>
+                              <?= htmlspecialchars($child['label'], ENT_QUOTES, 'UTF-8') ?>
+                              <i class="nav-arrow bi bi-chevron-right ms-auto"></i>
+                            </p>
                           </a>
-                        <?php else: ?>
-                          <a href="#" class="nav-link feature-in-development" data-feature="<?= htmlspecialchars($childFeature, ENT_QUOTES, 'UTF-8') ?>">
-                            <i class="nav-icon bi bi-circle-fill" style="font-size: 0.45rem;"></i>
-                            <p><?= htmlspecialchars($child['label'], ENT_QUOTES, 'UTF-8') ?></p>
-                          </a>
-                        <?php endif; ?>
-                      </li>
+                          <ul class="nav nav-treeview">
+                            <?php foreach ($child['children'] as $grand): ?>
+                              <?php
+                                $grandUrl = rskhj_resolve_module($grand['file'] ?? null);
+                                $grandFeature = $grand['card_title'] ?? ($child['label'] . ' - ' . $grand['label']);
+                              ?>
+                              <li class="nav-item">
+                                <?php if ($grandUrl !== null): ?>
+                                  <a href="<?= htmlspecialchars($grandUrl, ENT_QUOTES, 'UTF-8') ?>" class="nav-link">
+                                    <i class="nav-icon bi bi-circle-fill" style="font-size: 0.38rem;"></i>
+                                    <p><?= htmlspecialchars($grand['label'], ENT_QUOTES, 'UTF-8') ?></p>
+                                  </a>
+                                <?php else: ?>
+                                  <a href="#" class="nav-link feature-in-development" data-feature="<?= htmlspecialchars($grandFeature, ENT_QUOTES, 'UTF-8') ?>">
+                                    <i class="nav-icon bi bi-circle-fill" style="font-size: 0.38rem;"></i>
+                                    <p><?= htmlspecialchars($grand['label'], ENT_QUOTES, 'UTF-8') ?></p>
+                                  </a>
+                                <?php endif; ?>
+                              </li>
+                            <?php endforeach; ?>
+                          </ul>
+                        </li>
+                      <?php else: ?>
+                        <?php
+                          $childUrl = rskhj_resolve_module($child['file'] ?? null);
+                          $childFeature = $child['card_title'] ?? ($item['label'] . ' ' . $child['label']);
+                        ?>
+                        <li class="nav-item">
+                          <?php if ($childUrl !== null): ?>
+                            <a href="<?= htmlspecialchars($childUrl, ENT_QUOTES, 'UTF-8') ?>" class="nav-link">
+                              <i class="nav-icon bi bi-circle-fill" style="font-size: 0.45rem;"></i>
+                              <p><?= htmlspecialchars($child['label'], ENT_QUOTES, 'UTF-8') ?></p>
+                            </a>
+                          <?php else: ?>
+                            <a href="#" class="nav-link feature-in-development" data-feature="<?= htmlspecialchars($childFeature, ENT_QUOTES, 'UTF-8') ?>">
+                              <i class="nav-icon bi bi-circle-fill" style="font-size: 0.45rem;"></i>
+                              <p><?= htmlspecialchars($child['label'], ENT_QUOTES, 'UTF-8') ?></p>
+                            </a>
+                          <?php endif; ?>
+                        </li>
+                      <?php endif; ?>
                     <?php endforeach; ?>
                   </ul>
                 </li>
